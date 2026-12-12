@@ -1,0 +1,31 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+page.on('pageerror', e => console.log('PAGEERROR', e.message));
+await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.waitForFunction(() => !!window.__cad);
+await page.waitForTimeout(500);
+const before = await page.evaluate(() => {
+  const app = window.__cad;
+  app.newDocument();
+  const box = app.doc.all().find(o => o.name === 'Box001');
+  app.setGeometryParam(box.id, 'width', 130);
+  app.setTool('translate');
+  app.select(app.doc.all().slice(0,2).map(o=>o.id));
+  app.groupSelection();
+  const g = app.doc.all().find(o=>o.type==='group');
+  app.setTransformField(g.id, 'rotation', 1, Math.PI/6);
+  return { gid: g.id, children: g.children.length, width: app.doc.get(box.id).geometry.parameters.width, rotation: app.doc.get(g.id).transform.rotation, list: app.doc.all().map(o=>({name:o.name,type:o.type,parent:o.parentId})) };
+});
+await page.waitForTimeout(900);
+await page.reload({ waitUntil: 'networkidle' });
+await page.waitForFunction(() => !!window.__cad);
+await page.waitForTimeout(900);
+const after = await page.evaluate(() => {
+  const app = window.__cad;
+  const g = app.doc.all().find(o=>o.type==='group');
+  const box = app.doc.all().find(o=>o.name==='Box001');
+  return { groupCount: app.doc.all().filter(o=>o.type==='group').length, children: g?.children.length, width: box?.geometry.parameters.width, rotation: g?.transform.rotation, roots: app.doc.roots().map(o=>o.type), list: app.doc.all().map(o=>({name:o.name,type:o.type,parent:o.parentId})) };
+});
+console.log(JSON.stringify({ before, after }, null, 2));
+await browser.close();
