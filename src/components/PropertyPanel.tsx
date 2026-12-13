@@ -27,7 +27,9 @@ export function PropertyPanel({ app }: Props) {
         <span className="panel-badge">{count ? `${count} 选中` : '未选择'}</span>
       </div>
       <div className="panel-body">
+        {state.tool === 'sketch' && <SketchSection app={app} />}
         {state.tool === 'measure' && <MeasureSection app={app} />}
+        {state.tool === 'faceAlign' && <FaceAlignSection app={app} />}
         {state.elementMode !== 'object' && <SubElementSection app={app} />}
         {count === 0 && <EmptyState />}
         {count === 1 && <SingleProperties app={app} id={state.selection[0]} />}
@@ -74,31 +76,214 @@ function FaceExtrudeRow({ app }: { app: CADApp }) {
   );
 }
 
-function MeasureSection({ app }: { app: CADApp }) {
+function FaceAlignSection({ app }: { app: CADApp }) {
   const state = useEditor(app);
-  if (state.tool !== 'measure') return null;
-  const result = state.measureResult;
-  const points = state.measurePoints;
+  if (state.tool !== 'faceAlign') return null;
+  const fa = state.faceAlign;
 
   return (
     <section className="prop-section">
       <div className="prop-title">
-        测量 <span className="prop-note">两点距离</span>
+        面对齐 <span className="prop-note">重合配合</span>
       </div>
-      {points.length === 0 && (
-        <p className="prop-hint">点击模型表面取第一点；靠近顶点或边时会自动吸附。</p>
+      <div className="param-list">
+        <div className="param-row">
+          <span className="prop-label">移动面</span>
+          <span className="prop-value">
+            {fa.movingName ?? '待点击（橙色）'}
+          </span>
+        </div>
+        <div className="param-row">
+          <span className="prop-label">参考面</span>
+          <span className="prop-value">
+            {fa.targetName ?? (fa.movingName ? '待点击（绿色）' : '—')}
+          </span>
+        </div>
+        <div className="param-row">
+          <span className="prop-label">对齐方式</span>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            <button
+              className={`small-btn${fa.mode === 'mate' ? ' primary' : ''}`}
+              title="两面法向相反，面对面紧贴"
+              onClick={() => app.setFaceAlignMode('mate')}
+            >
+              面对面贴合
+            </button>
+            <button
+              className={`small-btn${fa.mode === 'flush' ? ' primary' : ''}`}
+              title="两面法向相同，共面齐平"
+              onClick={() => app.setFaceAlignMode('flush')}
+            >
+              同向齐平
+            </button>
+          </div>
+        </div>
+        <div className="param-row">
+          <span className="prop-label">偏移距离</span>
+          <NumberField
+            value={fa.offset}
+            onCommit={(v) => app.setFaceAlignOffset(v)}
+            unit="mm"
+            step={1}
+            precision={2}
+          />
+        </div>
+        <div className="param-row">
+          <span className="prop-label">面心对齐</span>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={fa.alignCenter}
+              onChange={(e) => app.setFaceAlignCenter(e.target.checked)}
+            />
+            <span>同时对齐两面质心</span>
+          </label>
+        </div>
+      </div>
+      <div className="btn-row">
+        <button className="small-btn" onClick={() => app.resetFaceAlign()}>
+          重新选面
+        </button>
+        <button className="small-btn primary" onClick={() => app.cancelFaceAlign()}>
+          完成
+        </button>
+      </div>
+      <p className="prop-hint">
+        依次点击“要移动的物体的面”和“参考物体的面”，自动旋转并平移贴合；对齐后可直接切换贴合/齐平方向或修改偏移。
+      </p>
+    </section>
+  );
+}
+
+function SketchSection({ app }: { app: CADApp }) {
+  const state = useEditor(app);
+  if (state.tool !== 'sketch') return null;
+  return (
+    <section className="prop-section">
+      <div className="prop-title">
+        草图拉伸 <span className="prop-note">矩形 / 圆形 → 实体</span>
+      </div>
+      <div className="param-list">
+        <div className="param-row">
+          <span className="prop-label">拉伸高度</span>
+          <NumberField
+            value={state.sketchHeight}
+            onCommit={(v) => app.setSketchHeight(v)}
+            unit="mm"
+            min={1}
+            step={10}
+            precision={2}
+          />
+        </div>
+        <div className="prop-row">
+          <span className="prop-label">轮廓</span>
+          <span className="prop-value">
+            {state.sketchShape === 'rect' ? '矩形（对角点）' : '圆（圆心 + 半径点）'}
+          </span>
+        </div>
+        <div className="prop-row">
+          <span className="prop-label">已取点</span>
+          <span className="prop-value mono">{state.sketchPointCount} / 2</span>
+        </div>
+      </div>
+      <div className="btn-row">
+        <button className="small-btn" onClick={() => app.setSketchShape('rect')}>
+          矩形
+        </button>
+        <button className="small-btn" onClick={() => app.setSketchShape('circle')}>
+          圆形
+        </button>
+        <button className="small-btn" onClick={() => app.cancelSketch()}>
+          取消
+        </button>
+      </div>
+      <p className="prop-hint">
+        在地面（网格平面）点击取点，取点会吸附到网格；生成的实体可在属性面板继续改尺寸。
+      </p>
+    </section>
+  );
+}
+
+function MeasureSection({ app }: { app: CADApp }) {
+  const state = useEditor(app);
+  if (state.tool !== 'measure') return null;
+  const result = state.measureResult;
+  const targets = state.measureTargets;
+  const isPointPoint = result?.kind === 'point-point';
+
+  return (
+    <section className="prop-section">
+      <div className="prop-title">
+        测量 <span className="prop-note">表面 / 中心线</span>
+      </div>
+
+      <div className="btn-row">
+        <button
+          className={`small-btn${state.measureMode === 'surface' ? ' primary' : ''}`}
+          onClick={() => app.setMeasureMode('surface')}
+        >
+          表面点
+        </button>
+        <button
+          className={`small-btn${state.measureMode === 'centerline' ? ' primary' : ''}`}
+          onClick={() => app.setMeasureMode('centerline')}
+        >
+          中心线
+        </button>
+      </div>
+
+      {state.measureMode === 'centerline' && (
+        <div className="array-row measure-axis-row">
+          <span className="prop-label">中心线轴向</span>
+          <div className="segmented">
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <button
+                key={axis}
+                className={state.measureAxis === axis ? 'active' : ''}
+                onClick={() => app.setMeasureAxis(axis)}
+              >
+                {axis.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
-      {points.length === 1 && (
+
+      {targets.length === 0 && (
         <p className="prop-hint">
-          第一点：({points[0].map((n) => round(n, 1)).join(', ')}) mm。点击第二点。
+          {state.measureMode === 'centerline'
+            ? '选择轴向，然后点击两个物体，测量两条中心线的垂直/最短距离。'
+            : '点击模型表面取第一点；靠近顶点或边会自动吸附。也可以切到中心线模式测量轴线。'}
         </p>
       )}
+      {targets.map((target, index) => (
+        <div className="prop-row" key={`${target.kind}-${index}`}>
+          <span className="prop-label">目标 {index + 1}</span>
+          <span className="prop-value">{target.label}</span>
+        </div>
+      ))}
+      {targets.length === 1 && (
+        <p className="prop-hint">已选一个目标；继续点击第二个目标即可显示垂直/最短距离。</p>
+      )}
+
       {result && (
-        <div className="param-list">
+        <div className="param-list measure-result">
           <div className="prop-row">
-            <span className="prop-label">距离</span>
-            <span className="prop-value mono highlight">{round(result.distance, 2)} mm</span>
+            <span className="prop-label">类型</span>
+            <span className="prop-value">{result.kindLabel}</span>
           </div>
+          <div className="prop-row">
+            <span className="prop-label">{isPointPoint ? '距离' : result.kind === 'line-line' ? '最短距离' : '垂直距离'}</span>
+            <span className="prop-value mono highlight">
+              {round(result.perpendicular ?? result.distance, 2)} mm
+            </span>
+          </div>
+          {result.along !== null && (
+            <div className="prop-row">
+              <span className="prop-label">轴向偏移</span>
+              <span className="prop-value mono">{round(result.along, 2)} mm</span>
+            </div>
+          )}
           <div className="prop-row">
             <span className="prop-label">ΔX</span>
             <span className="prop-value mono">{round(result.dx, 2)} mm</span>
@@ -113,7 +298,8 @@ function MeasureSection({ app }: { app: CADApp }) {
           </div>
         </div>
       )}
-      {points.length > 0 && (
+
+      {targets.length > 0 && (
         <div className="btn-row">
           <button
             className="small-btn"
@@ -134,26 +320,45 @@ function AssemblySection({ app }: { app: CADApp }) {
   const state = useEditor(app);
   const constraints = app.doc.constraints;
   const ids = state.selection;
-  const [type, setType] = useState<'coincident' | 'concentric' | 'distance'>('coincident');
+  const [type, setType] = useState<
+    'coincident' | 'concentric' | 'distance' | 'parallel' | 'perpendicular' | 'angle'
+  >('coincident');
   const [axis, setAxis] = useState<'x' | 'y' | 'z'>('x');
-  const [distance, setDistance] = useState('100');
+  const [valueText, setValueText] = useState('100');
 
   const fixedConstraint =
     ids.length === 1 ? constraints.find((c) => c.type === 'fixed' && c.objectA === ids[0]) : undefined;
+  const needsAxis = type === 'distance' || type === 'perpendicular' || type === 'angle';
+  const needsValue = type === 'distance' || type === 'angle';
+  const unit = type === 'angle' ? '°' : 'mm';
 
   const addPairConstraint = () => {
-    const value = Number(distance);
-    if (type === 'distance' && (!Number.isFinite(value) || value === 0)) return;
-    app.addAssemblyConstraint(type, axis, value);
+    const value = Number(valueText);
+    if (needsValue && !Number.isFinite(value)) return;
+    if (type === 'parallel') app.addAssemblyConstraint(type);
+    else if (type === 'perpendicular') app.addAssemblyConstraint(type, axis);
+    else app.addAssemblyConstraint(type, axis, value);
   };
 
   const kindLabel = (kind: string) =>
-    kind === 'fixed' ? '固定' : kind === 'coincident' ? '重合' : kind === 'concentric' ? '同轴' : '距离';
+    kind === 'fixed'
+      ? '固定'
+      : kind === 'coincident'
+        ? '重合'
+        : kind === 'concentric'
+          ? '同轴'
+          : kind === 'distance'
+            ? '距离'
+            : kind === 'parallel'
+              ? '平行'
+              : kind === 'perpendicular'
+                ? '垂直'
+                : '角度';
 
   return (
     <section className="prop-section">
       <div className="prop-title">
-        装配约束 <span className="prop-note">中心 / 轴向 · 自动求解</span>
+        装配约束 <span className="prop-note">位置 / 旋转 · 自动求解</span>
       </div>
 
       {ids.length === 1 && (
@@ -169,16 +374,24 @@ function AssemblySection({ app }: { app: CADApp }) {
             <select
               className="mini-select"
               value={type}
-              onChange={(e) => setType(e.target.value as 'coincident' | 'concentric' | 'distance')}
+              onChange={(e) => {
+                const next = e.target.value as typeof type;
+                setType(next);
+                if (next === 'angle') setValueText('45');
+                else if (next === 'distance') setValueText('100');
+              }}
             >
               <option value="coincident">重合（中心）</option>
               <option value="concentric">同轴（X/Z）</option>
               <option value="distance">距离</option>
+              <option value="parallel">平行</option>
+              <option value="perpendicular">垂直</option>
+              <option value="angle">角度</option>
             </select>
           </div>
-          {type === 'distance' && (
+          {needsAxis && (
             <div className="array-row">
-              <span className="prop-label">轴向 / 距离</span>
+              <span className="prop-label">{needsValue ? '轴向 / 数值' : '旋转轴'}</span>
               <span className="constraint-axis">
                 <select
                   className="mini-select compact"
@@ -189,18 +402,20 @@ function AssemblySection({ app }: { app: CADApp }) {
                   <option value="y">Y</option>
                   <option value="z">Z</option>
                 </select>
-                <div className="num-field array-num">
-                  <input
-                    type="number"
-                    value={distance}
-                    onChange={(e) => setDistance(e.target.value)}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === 'Enter') addPairConstraint();
-                    }}
-                  />
-                  <span className="num-unit">mm</span>
-                </div>
+                {needsValue && (
+                  <div className="num-field array-num">
+                    <input
+                      type="number"
+                      value={valueText}
+                      onChange={(e) => setValueText(e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') addPairConstraint();
+                      }}
+                    />
+                    <span className="num-unit">{unit}</span>
+                  </div>
+                )}
               </span>
             </div>
           )}
@@ -211,7 +426,9 @@ function AssemblySection({ app }: { app: CADApp }) {
       )}
 
       {ids.length !== 1 && ids.length !== 2 && (
-        <p className="prop-hint">选择一个对象可添加固定约束；选择两个对象可添加重合、同轴或距离约束。</p>
+        <p className="prop-hint">
+          选择一个对象可添加固定约束；选择两个对象可添加重合、同轴、距离、平行、垂直或角度约束。
+        </p>
       )}
 
       {constraints.length > 0 ? (
@@ -230,7 +447,13 @@ function AssemblySection({ app }: { app: CADApp }) {
                 <span className="constraint-desc">
                   {a?.name ?? '?'}
                   {b ? ` ↔ ${b.name}` : ''}
-                  {c.type === 'distance' ? ` · ${c.axis?.toUpperCase()} ${c.value ?? 0} mm` : ''}
+                  {c.type === 'distance'
+                    ? ` · ${c.axis?.toUpperCase()} ${c.value ?? 0} mm`
+                    : c.type === 'angle'
+                      ? ` · ${c.axis?.toUpperCase()} ${c.value ?? 0}°`
+                      : c.type === 'perpendicular'
+                        ? ` · 绕 ${c.axis?.toUpperCase()} 90°`
+                        : ''}
                 </span>
                 <button
                   className="constraint-remove"
@@ -420,6 +643,59 @@ function useObject(app: CADApp, id: string): CADObject | undefined {
   return app.doc.get(id);
 }
 
+function ModelProperties({ app, obj }: { app: CADApp; obj: CADObject }) {
+  const id = obj.id;
+  const model = obj.model;
+  if (!model) return null;
+  const ratio = model.simplifyRatio;
+  return (
+    <section className="prop-section model-properties">
+      <div className="prop-title">
+        模型 <span className="prop-note">显示精度 / 尺寸</span>
+      </div>
+      <div className="prop-row">
+        <span className="prop-label">模型源</span>
+        <span className="prop-value mono">{model.sourceName}</span>
+      </div>
+      <div className="prop-row">
+        <span className="prop-label">显示精度</span>
+        <select
+          className="mini-select"
+          value={ratio === undefined ? '1' : String(ratio)}
+          title="简化只影响显示，源文件和 CAD 尺寸不变"
+          onChange={(e) => app.setModelSimplify(id, Number(e.target.value))}
+        >
+          <option value="1">原始</option>
+          <option value="0.5">50% 面数</option>
+          <option value="0.25">25% 面数</option>
+          <option value="0.1">10% 面数</option>
+        </select>
+      </div>
+      {ratio !== undefined && (
+        <p className="prop-hint">
+          简化只影响显示，源文件与 CAD 尺寸不变；对简化模型取顶点/边测量会有近似误差。
+        </p>
+      )}
+      <div className="param-list model-size-list">
+        {(['宽 W (X)', '高 H (Y)', '深 D (Z)'] as const).map((label, i) => (
+          <div className="param-row" key={label}>
+            <span className="prop-label">{label}</span>
+            <NumberField
+              value={round(model.sourceSize[i] * obj.transform.scale[i], 3)}
+              onCommit={(v) => app.setModelSize(id, i as 0 | 1 | 2, v)}
+              unit="mm"
+              min={1}
+              step={1}
+              precision={2}
+              title={`修改模型 ${label}（通过缩放实现）`}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function SingleProperties({ app, id }: { app: CADApp; id: string }) {
   const obj = useObject(app, id);
   if (!obj) return null;
@@ -460,6 +736,8 @@ function SingleProperties({ app, id }: { app: CADApp; id: string }) {
           <span className="prop-value">{isGroup ? `${obj.children.length} 个` : '—'}</span>
         </div>
       </section>
+
+      {isModel && obj.model && <ModelProperties app={app} obj={obj} />}
 
       <section className="prop-section">
         {!isGroup && (
@@ -508,10 +786,8 @@ function SingleProperties({ app, id }: { app: CADApp; id: string }) {
       {!isGroup && (
         <section className="prop-section">
           <div className="prop-title">
-            {isMesh ? '网格数据' : isModel ? '模型尺寸' : '几何尺寸'}{' '}
-            <span className="prop-note">
-              {isMesh ? '布尔结果 · 非参数化' : isModel ? '通过缩放调整' : '参数化 · mm'}
-            </span>
+            {isMesh ? '网格数据' : '几何尺寸'}{' '}
+            <span className="prop-note">{isMesh ? '布尔结果 · 非参数化' : '参数化 · mm'}</span>
           </div>
           <div className="param-list">
             {isMesh && (
@@ -524,28 +800,6 @@ function SingleProperties({ app, id }: { app: CADApp; id: string }) {
                   <span className="prop-label">顶点数</span>
                   <span className="prop-value mono">{obj.geometry?.parameters.vertices ?? '—'}</span>
                 </div>
-              </>
-            )}
-            {isModel && obj.model && (
-              <>
-                <div className="prop-row">
-                  <span className="prop-label">模型源</span>
-                  <span className="prop-value mono">{obj.model.sourceName}</span>
-                </div>
-                {(['宽 W (X)', '高 H (Y)', '深 D (Z)'] as const).map((label, i) => (
-                  <div className="param-row" key={label}>
-                    <span className="prop-label">{label}</span>
-                    <NumberField
-                      value={round(obj.model!.sourceSize[i] * obj.transform.scale[i], 3)}
-                      onCommit={(v) => app.setModelSize(id, i as 0 | 1 | 2, v)}
-                      unit="mm"
-                      min={1}
-                      step={1}
-                      precision={2}
-                      title={`修改模型 ${label}（通过缩放实现）`}
-                    />
-                  </div>
-                ))}
               </>
             )}
             {params.map(([key, label, minValue]) => (

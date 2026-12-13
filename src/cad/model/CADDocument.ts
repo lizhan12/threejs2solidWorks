@@ -309,7 +309,8 @@ export class CADDocument {
   }
 
   worldQuaternion(id: string, target = new THREE.Quaternion()): THREE.Quaternion {
-    return target.setFromRotationMatrix(this.worldMatrix(id));
+    this.worldMatrix(id).decompose(_pos, target, _scale);
+    return target;
   }
 
   /** 用世界矩阵写回对象（自动换算到父级局部坐标） */
@@ -479,10 +480,21 @@ function normalizeDocument(input: CADDocumentData): CADDocumentData {
       if (!m || typeof m.sourceId !== 'string' || !m.sourceId) continue;
       const sourceSize = vec3(m.sourceSize, [100, 100, 100]);
       if (sourceSize.some((n) => !(n > 0))) continue;
+      const mirror =
+        Array.isArray(m.mirror) && m.mirror.length === 3
+          ? (m.mirror.map((v) => (Number(v) < 0 ? -1 : 1)) as [number, number, number])
+          : undefined;
+      const rawRatio = Number(m.simplifyRatio);
+      const simplifyRatio =
+        Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio < 1
+          ? Math.max(0.05, Math.min(0.95, rawRatio))
+          : undefined;
       model = {
         sourceId: m.sourceId,
         sourceName: typeof m.sourceName === 'string' && m.sourceName ? m.sourceName : m.sourceId,
         sourceSize,
+        mirror,
+        simplifyRatio,
       };
     } else if (isPrimitiveType(type)) {
       geometry = {
@@ -576,7 +588,17 @@ function normalizeDocument(input: CADDocumentData): CADDocumentData {
     for (const raw of input.constraints) {
       if (!raw || typeof raw !== 'object') continue;
       const type = raw.type;
-      if (type !== 'fixed' && type !== 'coincident' && type !== 'concentric' && type !== 'distance') continue;
+      if (
+        type !== 'fixed' &&
+        type !== 'coincident' &&
+        type !== 'concentric' &&
+        type !== 'distance' &&
+        type !== 'parallel' &&
+        type !== 'perpendicular' &&
+        type !== 'angle'
+      ) {
+        continue;
+      }
       if (!data.objects[raw.objectA]) continue;
       let objectB: string | null = null;
       if (type !== 'fixed') {

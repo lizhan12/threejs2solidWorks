@@ -18,9 +18,24 @@ import { GeometryFactory } from '../cad/geometry/GeometryFactory';
 import { BooleanEngine, BooleanOp } from '../cad/geometry/BooleanEngine';
 import { AssemblySolver } from '../cad/assembly/AssemblySolver';
 import { MeasureOverlay } from '../cad/selection/MeasureOverlay';
+import { SketchOverlay } from '../cad/selection/SketchOverlay';
+import { AlignmentGuides } from '../cad/selection/AlignmentGuides';
+import { FaceAlignOverlay } from '../cad/selection/FaceAlignOverlay';
+import {
+  computeFaceAlignDelta,
+  computeWorldFaceGeometry,
+  FaceAlignMode,
+} from '../cad/operations/FaceAlign';
+import {
+  computeMeasure,
+  MeasureResultData,
+  MeasureTarget,
+} from '../cad/measure/MeasureMath';
 import { buildFacePrism } from '../cad/geometry/FaceExtrusion';
 import { ModelLibrary } from '../renderer/ModelLibrary';
+import { loadDocument as loadStoredDocumentAsync, saveDocument } from '../cad/persistence/DocumentStore';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { ensureBVH } from '../renderer/bvh';
 import { CommandManager } from '../cad/commands/CommandManager';
 import { SnapEngine, axisMask } from '../cad/snap/SnapEngine';
 import { ResizeGizmo, ResizeHandleInfo } from '../cad/transform/ResizeGizmo';
@@ -39,7 +54,7 @@ import {
 } from '../cad/selection/SubElementSelection';
 import { degToRad, round, snapTo } from '../cad/units/UnitSystem';
 
-export type ToolMode = 'select' | 'translate' | 'rotate' | 'scale' | 'resize' | 'measure';
+export type ToolMode = 'select' | 'translate' | 'rotate' | 'scale' | 'resize' | 'measure' | 'sketch' | 'faceAlign';
 export type ProjectionMode = 'perspective' | 'orthographic';
 export type ElementMode = 'object' | ElementKind;
 
@@ -51,6 +66,19 @@ interface PrecisionContext {
   startPosition: THREE.Vector3;
   startQuaternion: THREE.Quaternion;
   startScale: THREE.Vector3;
+}
+
+export interface MeasureSnapshotResult {
+  kind: MeasureResultData['kind'];
+  kindLabel: string;
+  distance: number;
+  perpendicular: number | null;
+  along: number | null;
+  dx: number;
+  dy: number;
+  dz: number;
+  aLabel: string;
+  bLabel: string;
 }
 
 export interface ElementInfo {
@@ -88,8 +116,11 @@ export interface EditorSnapshot {
   contextMenu: { x: number; y: number; id: string | null } | null;
   elementMode: ElementMode;
   elementInfo: ElementInfo | null;
+  measureMode: 'surface' | 'centerline';
+  measureAxis: 'x' | 'y' | 'z';
+  measureTargets: Array<{ kind: 'point' | 'centerline'; label: string }>;
   measurePoints: Array<[number, number, number]>;
-  measureResult: { distance: number; dx: number; dy: number; dz: number } | null;
+  measureResult: MeasureSnapshotResult | null;
   precision: { text: string; unit: 'mm' | '°'; hint: string } | null;
   modelSources: Array<{
     id: string;
@@ -98,6 +129,26 @@ export interface EditorSnapshot {
     loading: boolean;
     error: string | null;
   }>;
+  sketchShape: 'rect' | 'circle';
+  sketchHeight: number;
+  sketchPointCount: number;
+  guidesEnabled: boolean;
+  faceAlign: {
+    mode: FaceAlignMode;
+    offset: number;
+    alignCenter: boolean;
+    movingName: string | null;
+    targetName: string | null;
+    applied: boolean;
+  };
+}
+
+interface FaceAlignPick {
+  objectId: string;
+  objectName: string;
+  centroid: THREE.Vector3;
+  normal: THREE.Vector3;
+  worldPositions: number[];
 }
 
 interface ResizeDrag {
@@ -111,7 +162,6 @@ interface ResizeDrag {
   objectId: string;
 }
 
-const STORAGE_KEY = 'web-cad-editor:document:v1';
 const ANGLE_SNAP_DEG = 15;
 const SNAP_PX = 12;
 let meshMirrorRevision = 1_000_000;
@@ -137,6 +187,9 @@ export class CADApp {
   readonly modelLibrary: ModelLibrary;
   private readonly subElementOverlay: SubElementOverlay;
   private readonly measureOverlay: MeasureOverlay;
+  private readonly sketchOverlay: SketchOverlay;
+  private readonly alignmentGuides: AlignmentGuides;
+  private readonly faceAlignOverlay: FaceAlignOverlay;
 
   private tool: ToolMode = 'translate';
   private selection: string[] = [];
@@ -151,11 +204,25 @@ export class CADApp {
   private elementInfo: ElementInfo | null = null;
   private elementGeometryKey: string | null = null;
   private selectedFace: { objectId: string; extraction: FaceExtraction } | null = null;
+  private measureMode: 'surface' | 'centerline' = 'surface';
+  private measureAxis: 'x' | 'y' | 'z' = 'z';
+  private measureTargets: MeasureTarget[] = [];
   private measurePoints: THREE.Vector3[] = [];
-  private measureResult: { distance: number; dx: number; dy: number; dz: number } | null = null;
+  private measureResult: MeasureResultData | null = null;
   private precisionContext: PrecisionContext | null = null;
   private precisionText = '';
   private modelSourceState = new Map<string, { loading: boolean; error: string | null }>();
+  private sketchShape: 'rect' | 'circle' = 'rect';
+  private sketchHeight = 50;
+  private sketchPoints: THREE.Vector3[] = [];
+  private guidesEnabled = true;
+  private faceAlignMode: FaceAlignMode = 'mate';
+  private faceAlignOffset = 0;
+  private faceAlignCenter = false;
+  private faceAlignMoving: FaceAlignPick | null = null;
+  private faceAlignTarget: FaceAlignPick | null = null;
+  private faceAlignStartWorld: THREE.Matrix4 | null = null;
+  private faceAlignApplied = false;
   private revision = 0;
 
   private listeners = new Set<() => void>();
@@ -167,6 +234,7 @@ export class CADApp {
   private draggingBefore: CADDocumentData | null = null;
   private resizeDrag: ResizeDrag | null = null;
   private saveTimer: number | null = null;
+  private saveErrorShown = false;
   private pendingEmit: number | null = null;
   private disposed = false;
   private tcHelper: THREE.Object3D;
@@ -175,9 +243,7 @@ export class CADApp {
   constructor(private container: HTMLElement) {
     this.sceneManager = new SceneManager(container);
     this.modelLibrary = new ModelLibrary();
-    const stored = loadStoredDocument();
-    this.doc = new CADDocument(stored ?? undefined);
-    if (!stored) this.seedDemo();
+    this.doc = new CADDocument();
 
     this.objectRenderer = new ObjectRenderer(this.sceneManager.scene);
     this.commandManager = new CommandManager(this.doc);
@@ -200,6 +266,9 @@ export class CADApp {
     this.resizeGizmo = new ResizeGizmo(this.sceneManager.scene, this.doc, this.objectRenderer);
     this.subElementOverlay = new SubElementOverlay(this.sceneManager.scene);
     this.measureOverlay = new MeasureOverlay(this.sceneManager.scene);
+    this.sketchOverlay = new SketchOverlay(this.sceneManager.scene);
+    this.alignmentGuides = new AlignmentGuides(this.sceneManager.scene);
+    this.faceAlignOverlay = new FaceAlignOverlay(this.sceneManager.scene);
 
     this.transformControls = new TransformControls(
       this.sceneManager.camera,
@@ -236,8 +305,13 @@ export class CADApp {
         onContextMenu: (x, y, id) => this.openContextMenu(x, y, id),
         pickSubElement: (raycaster, pointer) => this.pickSubElement(raycaster, pointer),
         onMeasureClick: (raycaster, pointer) => this.handleMeasureClick(raycaster, pointer),
+        onSketchClick: (raycaster) => this.handleSketchClick(raycaster),
+        onSketchMove: (raycaster) => this.handleSketchMove(raycaster),
+        onFaceAlignClick: (raycaster) => this.handleFaceAlignClick(raycaster),
       },
     );
+
+    this.sceneManager.onCameraChange = () => this.updateGridCoverage();
 
     this.sceneManager.onFrame(() => {
       this.resizeGizmo.update(this.sceneManager.camera);
@@ -251,6 +325,7 @@ export class CADApp {
     });
 
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('pagehide', this.onPageHide);
 
     this.refreshAll(true);
     this.emit();
@@ -258,7 +333,25 @@ export class CADApp {
       this.emit();
       this.attachModelVisuals();
     });
-    void this.ensureDefaultModel();
+    void this.initDocument();
+  }
+
+  /** 启动时恢复上次文档；没有文档时创建演示场景 */
+  private async initDocument(): Promise<void> {
+    const stored = await loadStoredDocumentAsync();
+    if (stored) {
+      this.doc.load(stored);
+      this.commandManager.clear();
+      this.selection = [];
+      this.editContext = null;
+      this.refreshAll(true);
+      this.updateGridCoverage();
+      this.setStatus('已恢复上次的文档');
+      return;
+    }
+    this.seedDemo();
+    this.refreshAll(true);
+    await this.ensureDefaultModel();
   }
 
   // ---------------------------------------------------------------- 模型库
@@ -270,7 +363,12 @@ export class CADApp {
       return;
     }
     if (this.doc.data.modelSeedDone) return;
-    const id = await this.importModel('nxtr', false, true);
+    // 首次启动的示例模型放在演示对象后方，保持初始视角不变
+    const size = this.modelLibrary.getSource('nxtr')?.sizeHint;
+    const placement: [number, number, number] = size
+      ? [0, size[1] / 2, -700]
+      : [0, 0, -700];
+    const id = await this.importModel('nxtr', false, true, placement);
     if (id) {
       this.doc.data.modelSeedDone = true;
       this.emit();
@@ -282,7 +380,12 @@ export class CADApp {
    * 从模型库导入一个模型实例。
    * 文档只保存 sourceId / sourceSize / transform，几何与贴图由模型库在载入时提供。
    */
-  async importModel(sourceId: string, undoable = true, silent = false): Promise<string | null> {
+  async importModel(
+    sourceId: string,
+    undoable = true,
+    silent = false,
+    placement?: [number, number, number],
+  ): Promise<string | null> {
     this.modelSourceState.set(sourceId, { loading: true, error: null });
     this.emit();
     try {
@@ -292,16 +395,31 @@ export class CADApp {
       let size = def.sizeHint
         ? new THREE.Vector3(...def.sizeHint)
         : (await this.modelLibrary.load(sourceId)).size;
-      const existing = this.doc
-        .all()
-        .filter((o) => o.type === 'model' && o.model?.sourceId === sourceId);
+      const existing = this.doc.all().filter((o) => o.type === 'model');
       let name = def.name;
       let n = 2;
       while (this.doc.all().some((o) => o.name === name)) {
         name = `${def.name}${String(n++).padStart(3, '0')}`;
       }
-      const x = existing.length === 0 ? 0 : existing.length * (size.x + 80);
-      const position: [number, number, number] = [x, size.y / 2, -700];
+      // 按已有场景包围盒放到右侧，避免与现有物体重叠
+      const sceneBox = new THREE.Box3();
+      let hasScene = false;
+      for (const item of this.doc.all()) {
+        if (item.type === 'model' && item.model?.sourceId === sourceId && item.id) continue;
+        const box = this.objectRenderer.getWorldBox(item.id);
+        if (!box) continue;
+        sceneBox.union(box);
+        hasScene = true;
+      }
+      const position: [number, number, number] = placement
+        ? placement
+        : hasScene && !sceneBox.isEmpty()
+          ? [
+              sceneBox.max.x + 120 + size.x / 2,
+              size.y / 2,
+              (sceneBox.min.z + sceneBox.max.z) / 2,
+            ]
+          : [0, size.y / 2, 0];
       const ref: ModelRef = {
         sourceId: def.id,
         sourceName: def.name,
@@ -341,14 +459,32 @@ export class CADApp {
   }
 
   /** 导入本地 GLB / GLTF / STL / OBJ 文件：源文件写入 IndexedDB，文档只引用源 ID */
-  async importModelFile(file: File, unitScale: number): Promise<void> {
+  async importModelFile(file: File, unitScale: number | 'auto'): Promise<void> {
     this.setStatus(`正在解析模型 ${file.name}…`);
     this.emit();
     try {
       const def = await this.modelLibrary.registerFile(file, unitScale);
       this.emit();
-      await this.importModel(def.id);
-      this.setStatus(`已导入模型 ${def.name}（源 ${file.name}）`);
+      const id = await this.importModel(def.id);
+      if (!id) return;
+
+      const obj = this.doc.get(id);
+      const size = obj?.model?.sourceSize;
+      if (obj && size) {
+        const p = obj.transform.position;
+        const box = new THREE.Box3(
+          new THREE.Vector3(p[0] - size[0] / 2, 0, p[2] - size[2] / 2),
+          new THREE.Vector3(p[0] + size[0] / 2, size[1], p[2] + size[2] / 2),
+        );
+        this.sceneManager.focusOn(box);
+        this.updateGridCoverage();
+      }
+      this.refreshAll(false);
+      this.setStatus(
+        `已导入 ${def.name}` +
+          (size ? ` · ${size.map((v) => Math.round(v * 10) / 10).join(' × ')} mm` : '') +
+          ` · 解析单位 1:${def.unitScale}（可在左侧模型库改单位后重新导入）`,
+      );
     } catch (err) {
       this.setStatus(`模型导入失败：${err instanceof Error ? err.message : String(err)}`);
       this.emit();
@@ -372,6 +508,7 @@ export class CADApp {
           if (!(child instanceof THREE.Mesh) || !child.geometry) return;
           const geometry = child.geometry.clone();
           geometry.applyMatrix4(child.matrixWorld);
+          if (child.matrixWorld.determinant() < 0) reverseGeometryWinding(geometry);
           const material = new THREE.MeshStandardMaterial();
           root.add(new THREE.Mesh(geometry, material));
           geometries.push(geometry);
@@ -380,6 +517,7 @@ export class CADApp {
       } else if (obj.type !== 'group' && obj.geometry) {
         const geometry = GeometryFactory.create(obj.geometry);
         geometry.applyMatrix4(node.matrixWorld);
+        if (node.matrixWorld.determinant() < 0) reverseGeometryWinding(geometry);
         const material = new THREE.MeshStandardMaterial();
         root.add(new THREE.Mesh(geometry, material));
         geometries.push(geometry);
@@ -407,18 +545,59 @@ export class CADApp {
     this.setStatus(`已导出 STL（${root.children.length} 个网格）`);
   }
 
+  /** 设置模型显示简化比例（1 = 原始精度）；只影响渲染，源文件与尺寸不变 */
+  setModelSimplify(id: string, ratio: number): void {
+    const obj = this.doc.get(id);
+    if (!obj || obj.type !== 'model' || !obj.model) return;
+    if (!Number.isFinite(ratio)) return;
+    const next = ratio >= 0.995 ? undefined : Math.max(0.05, Math.min(0.95, ratio));
+    if (obj.model.simplifyRatio === next) return;
+
+    this.commandManager.run('模型显示精度', () => {
+      if (next === undefined) delete obj.model!.simplifyRatio;
+      else obj.model!.simplifyRatio = next;
+    });
+    this.resetModelInstance(id);
+    this.refreshAll();
+    this.setStatus(
+      next === undefined ? '模型显示精度：原始' : `模型显示精度：简化 ${Math.round(next * 100)}%`,
+    );
+  }
+
+  /** 移除已挂载的模型实例，等待按新参数重新生成 */
+  private resetModelInstance(id: string): void {
+    const node = this.objectRenderer.nodeFor(id);
+    if (!(node instanceof THREE.Group)) return;
+    for (const child of [...node.children]) {
+      if (child.userData.sharedModel) {
+        node.remove(child);
+      }
+    }
+    node.userData.modelLoaded = false;
+    node.userData.modelLoading = false;
+  }
+
   /** 为所有 model 对象挂载 GLTF 实例（按源缓存，实例共享几何/材质） */
   private attachModelVisuals(): void {
     for (const obj of this.doc.all()) {
       if (obj.type !== 'model' || !obj.model) continue;
       const node = this.objectRenderer.nodeFor(obj.id);
       if (!(node instanceof THREE.Group)) continue;
+
+      // 简化比例 / 镜像变化（含撤销恢复）时重新生成实例
+      const signature = `${obj.model.simplifyRatio ?? 1}|${(obj.model.mirror ?? [1, 1, 1]).join(',')}`;
+      const applied = node.userData.modelSignature as string | undefined;
+      if (applied && applied !== signature) {
+        this.resetModelInstance(obj.id);
+      }
+      if (!applied) node.userData.modelSignature = signature;
+
       if (node.userData.modelLoading || node.userData.modelLoaded) continue;
 
       node.userData.modelLoading = true;
       void this.modelLibrary
-        .load(obj.model.sourceId)
-        .then((loaded) => {
+        .createInstanceAsync(obj.model.sourceId, obj.model.simplifyRatio ?? 1)
+        .then((instance) => {
           const still = this.doc.get(obj.id);
           const current = this.objectRenderer.nodeFor(obj.id);
           if (!still || current !== node) return;
@@ -427,14 +606,39 @@ export class CADApp {
             node.userData.modelLoaded = true;
             return;
           }
-          const instance = this.modelLibrary.createInstance(loaded);
+          const mirror = obj.model!.mirror;
+          if (mirror && mirror.some((s) => s < 0)) {
+            instance.scale.set(mirror[0], mirror[1], mirror[2]);
+            instance.traverse((child) => {
+              if (child instanceof THREE.Mesh) {
+                const materials = Array.isArray(child.material)
+                  ? child.material
+                  : [child.material];
+                const mirrored = materials.map((m) => {
+                  const clone = m.clone();
+                  clone.side = THREE.DoubleSide;
+                  return clone;
+                });
+                child.material = Array.isArray(child.material) ? mirrored : mirrored[0];
+              }
+            });
+          }
+          const bvhSeen = new Set<THREE.BufferGeometry>();
           instance.traverse((child) => {
             child.userData.sharedModel = true;
-            if (child instanceof THREE.Mesh) child.userData.cadId = obj.id;
+            if (child instanceof THREE.Mesh) {
+              child.userData.cadId = obj.id;
+              if (!bvhSeen.has(child.geometry)) {
+                bvhSeen.add(child.geometry);
+                ensureBVH(child.geometry);
+              }
+            }
           });
           node.add(instance);
           node.userData.modelLoaded = true;
+          node.userData.modelSignature = `${still.model!.simplifyRatio ?? 1}|${(still.model!.mirror ?? [1, 1, 1]).join(',')}`;
           this.objectRenderer.sync(this.doc);
+          this.updateGridCoverage();
           this.emit();
         })
         .catch((err) => {
@@ -452,6 +656,10 @@ export class CADApp {
   setModelSize(id: string, axis: 0 | 1 | 2, size: number): void {
     const obj = this.doc.get(id);
     if (!obj || obj.type !== 'model' || !obj.model) return;
+    if (this.doc.isLockedInHierarchy(id) || this.isFixed(id)) {
+      this.setStatus('对象已锁定或固定，无法修改尺寸');
+      return;
+    }
     if (!Number.isFinite(size) || size <= 0) return;
     const source = obj.model.sourceSize[axis];
     if (!(source > 0)) return;
@@ -460,9 +668,7 @@ export class CADApp {
       obj.transform.scale[axis] = size / source;
       this.assemblySolver.solve();
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
-    this.emit();
+    this.refreshAll();
   }
 
   // ---------------------------------------------------------------- 基础状态
@@ -495,8 +701,24 @@ export class CADApp {
       contextMenu: this.contextMenu ? { ...this.contextMenu } : null,
       elementMode: this.elementMode,
       elementInfo: this.elementInfo ? { ...this.elementInfo } : null,
+      measureMode: this.measureMode,
+      measureAxis: this.measureAxis,
+      measureTargets: this.measureTargets.map((t) => ({ kind: t.kind, label: t.label })),
       measurePoints: this.measurePoints.map((p) => [p.x, p.y, p.z] as [number, number, number]),
-      measureResult: this.measureResult ? { ...this.measureResult } : null,
+      measureResult: this.measureResult
+        ? {
+            kind: this.measureResult.kind,
+            kindLabel: this.measureResult.kindLabel,
+            distance: this.measureResult.distance,
+            perpendicular: this.measureResult.perpendicular,
+            along: this.measureResult.along,
+            dx: this.measureResult.dx,
+            dy: this.measureResult.dy,
+            dz: this.measureResult.dz,
+            aLabel: this.measureResult.aLabel,
+            bLabel: this.measureResult.bLabel,
+          }
+        : null,
       modelSources: this.modelLibrary.getSources().map((def) => {
         const state = this.modelSourceState.get(def.id);
         return {
@@ -507,6 +729,18 @@ export class CADApp {
           error: state?.error ?? null,
         };
       }),
+      sketchShape: this.sketchShape,
+      sketchHeight: this.sketchHeight,
+      sketchPointCount: this.sketchPoints.length,
+      guidesEnabled: this.guidesEnabled,
+      faceAlign: {
+        mode: this.faceAlignMode,
+        offset: this.faceAlignOffset,
+        alignCenter: this.faceAlignCenter,
+        movingName: this.faceAlignMoving?.objectName ?? null,
+        targetName: this.faceAlignTarget?.objectName ?? null,
+        applied: this.faceAlignApplied,
+      },
       precision:
         this.precisionContext && this.precisionText
           ? {
@@ -567,6 +801,9 @@ export class CADApp {
     this.doc.load(emptyData());
     this.seedDemo();
     this.clearMeasure();
+    this.clearSketch();
+    this.clearFaceAlign();
+    this.closeContextMenu();
     this.selection = [];
     this.editContext = null;
     this.commandManager.clear();
@@ -574,9 +811,33 @@ export class CADApp {
     this.setStatus('已新建场景');
   }
 
+  /** 清空画布：移除所有对象与约束，并阻止自动重新导入示例模型 */
+  clearDocument(): void {
+    if (!this.doc.all().length) {
+      this.setStatus('画布已经是空的');
+      return;
+    }
+    this.commandManager.run('清空画布', () => {
+      this.doc.data.objects = {};
+      this.doc.data.rootIds = [];
+      this.doc.data.constraints = [];
+      this.doc.data.modelSeedDone = true;
+    });
+    this.selection = [];
+    this.editContext = null;
+    this.clearMeasure();
+    this.clearSketch();
+    this.clearSubElement();
+    this.refreshAll();
+    this.setStatus('画布已清空');
+  }
+
   loadDocument(data: CADDocumentData): void {
     this.doc.load(data);
     this.clearMeasure();
+    this.clearSketch();
+    this.clearFaceAlign();
+    this.closeContextMenu();
     this.selection = [];
     this.editContext = null;
     this.assemblySolver.solve();
@@ -593,13 +854,29 @@ export class CADApp {
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.doc.toJSON()));
-      } catch {
-        /* 存储不可用时忽略 */
-      }
-    }, 500);
+      void this.persistNow();
+    }, 400);
   }
+
+  private async persistNow(): Promise<void> {
+    try {
+      await saveDocument(this.doc.toJSON());
+      this.saveErrorShown = false;
+    } catch (err) {
+      if (!this.saveErrorShown) {
+        this.saveErrorShown = true;
+        this.setStatus(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  private onPageHide = (): void => {
+    if (this.saveTimer !== null) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    void saveDocument(this.doc.toJSON()).catch(() => undefined);
+  };
 
   // ---------------------------------------------------------------- 刷新链
 
@@ -611,7 +888,36 @@ export class CADApp {
     this.attachTransformControls();
     this.validateSubElement();
     this.attachModelVisuals();
+    this.updateGridCoverage();
     this.emit();
+  }
+
+  /** 根据场景物体与相机视野扩展网格覆盖范围 */
+  private updateGridCoverage(): void {
+    const bounds = new THREE.Box3();
+    let any = false;
+    for (const obj of this.doc.all()) {
+      if (!this.doc.isVisibleInHierarchy(obj.id)) continue;
+      const box = this.objectRenderer.getWorldBox(obj.id);
+      if (!box) continue;
+      bounds.union(box);
+      any = true;
+    }
+
+    const target = this.sceneManager.controls.target;
+    const distance = this.sceneManager.camera.position.distanceTo(target);
+    const margin = Math.max(600, distance * 1.1);
+    const cameraBox = new THREE.Box3(
+      new THREE.Vector3(target.x - margin, 0, target.z - margin),
+      new THREE.Vector3(target.x + margin, 0, target.z + margin),
+    );
+    if (!any) bounds.copy(cameraBox);
+    else bounds.union(cameraBox);
+
+    const center = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3());
+    const extent = Math.max(size.x, size.z) * 1.25 + 400;
+    this.sceneManager.setGridCoverage(center.x, center.z, extent);
   }
 
   private validateSubElement(): void {
@@ -709,7 +1015,12 @@ export class CADApp {
       this.editContext = null;
     }
     if (additive) {
-      const merged = new Set([...this.selection, ...ids]);
+      const merged = new Set(this.selection);
+      if (ids.length === 1 && merged.has(ids[0])) {
+        merged.delete(ids[0]);
+      } else {
+        for (const id of ids) merged.add(id);
+      }
       this.selection = [...merged];
     } else {
       this.selection = [...ids];
@@ -800,6 +1111,8 @@ export class CADApp {
 
   setTool(tool: ToolMode): void {
     const leavingMeasure = this.tool === 'measure' && tool !== 'measure';
+    const leavingSketch = this.tool === 'sketch' && tool !== 'sketch';
+    const leavingFaceAlign = this.tool === 'faceAlign' && tool !== 'faceAlign';
     this.tool = tool;
     if (tool !== 'select' && this.elementMode !== 'object') {
       this.elementMode = 'object';
@@ -812,13 +1125,402 @@ export class CADApp {
     } else if (leavingMeasure) {
       this.clearMeasure();
     }
+    if (tool === 'sketch') {
+      this.elementMode = 'object';
+      this.clearSubElement();
+      this.clearMeasure();
+    } else if (leavingSketch) {
+      this.clearSketch();
+    }
+    if (tool === 'faceAlign') {
+      this.elementMode = 'object';
+      this.clearSubElement();
+      this.clearMeasure();
+      this.clearSketch();
+      this.clearFaceAlign();
+      this.setStatus('面对齐：请点击要移动物体的一个面');
+    } else if (leavingFaceAlign) {
+      this.clearFaceAlign();
+    }
+    this.alignmentGuides.clear();
     this.attachTransformControls();
     this.emit();
   }
 
+  // ---------------------------------------------------------------- 面对齐（类似 SolidWorks 配合）
+
+  setFaceAlignMode(mode: FaceAlignMode): void {
+    if (this.faceAlignMode === mode) return;
+    this.faceAlignMode = mode;
+    if (this.faceAlignApplied) this.applyFaceAlign(false);
+    this.emit();
+  }
+
+  setFaceAlignOffset(offset: number): void {
+    if (!Number.isFinite(offset)) return;
+    this.faceAlignOffset = offset;
+    if (this.faceAlignApplied) this.applyFaceAlign(false);
+    this.emit();
+  }
+
+  setFaceAlignCenter(alignCenter: boolean): void {
+    if (this.faceAlignCenter === alignCenter) return;
+    this.faceAlignCenter = alignCenter;
+    if (this.faceAlignApplied) this.applyFaceAlign(false);
+    this.emit();
+  }
+
+  resetFaceAlign(): void {
+    this.clearFaceAlign();
+    this.emit();
+    this.setStatus('面对齐：请点击要移动物体的一个面');
+  }
+
+  cancelFaceAlign(): void {
+    this.clearFaceAlign();
+    this.setTool('select');
+    this.setStatus('已退出面对齐');
+  }
+
+  private clearFaceAlign(): void {
+    this.faceAlignMoving = null;
+    this.faceAlignTarget = null;
+    this.faceAlignStartWorld = null;
+    this.faceAlignApplied = false;
+    this.faceAlignOverlay.clear();
+  }
+
+  private handleFaceAlignClick(raycaster: THREE.Raycaster): boolean {
+    if (this.tool !== 'faceAlign') return false;
+
+    const meshes = this.objectRenderer.getPickMeshes().filter((m) => {
+      const id = m.userData.cadId as string | undefined;
+      if (!id) return false;
+      const obj = this.doc.get(id);
+      return !!obj && obj.properties.selectable && this.doc.isVisibleInHierarchy(id);
+    });
+    for (const mesh of meshes) mesh.updateWorldMatrix(true, false);
+
+    const hits = raycaster.intersectObjects(meshes, false);
+    if (!hits.length) return true;
+
+    const hit = hits[0];
+    if (hit.faceIndex == null || !hit.face) return true;
+    const mesh = hit.object as THREE.Mesh;
+    const rawId = mesh.userData.cadId as string | undefined;
+    if (!rawId) return true;
+    const objectId = this.doc.selectableLevelOf(rawId, this.editContext);
+    const obj = this.doc.get(objectId);
+    if (!obj) return true;
+
+    mesh.updateWorldMatrix(true, false);
+    const extracted = extractFace(mesh.geometry, hit.faceIndex, hit.face.normal, mesh.matrixWorld);
+    if (!extracted) return true;
+    const { centroid, worldPositions } = computeWorldFaceGeometry(
+      extracted.positions,
+      mesh.matrixWorld,
+    );
+    const normal = new THREE.Vector3(...extracted.normal).normalize();
+
+    const pick: FaceAlignPick = {
+      objectId,
+      objectName: obj.name,
+      centroid,
+      normal,
+      worldPositions,
+    };
+
+    // 尚未选择移动面，或上一组已对齐完成 → 开启新一组，先选移动面
+    if (!this.faceAlignMoving || this.faceAlignApplied) {
+      if (this.doc.isLockedInHierarchy(objectId) || this.isFixed(objectId)) {
+        this.setStatus(`${obj.name} 已锁定或固定，无法作为移动对象`);
+        return true;
+      }
+      this.faceAlignMoving = pick;
+      this.faceAlignTarget = null;
+      this.faceAlignStartWorld = null;
+      this.faceAlignApplied = false;
+      this.selection = [objectId];
+      this.objectRenderer.setSelection(this.selection);
+      this.faceAlignOverlay.show(pick, null);
+      this.emit();
+      this.setStatus(`已选移动面（${obj.name}），请点击目标物体的参考面`);
+      return true;
+    }
+
+    // 已选移动面，正在选择目标参考面
+    if (pick.objectId === this.faceAlignMoving.objectId) {
+      this.setStatus('请点击另一个物体的面作为参考面');
+      return true;
+    }
+
+    this.faceAlignTarget = pick;
+    this.faceAlignStartWorld = this.doc.worldMatrix(this.faceAlignMoving.objectId);
+    this.applyFaceAlign(true);
+    return true;
+  }
+
+  private applyFaceAlign(initial: boolean): void {
+    const moving = this.faceAlignMoving;
+    const target = this.faceAlignTarget;
+    const startWorld = this.faceAlignStartWorld;
+    if (!moving || !target || !startWorld) return;
+    if (!this.doc.get(moving.objectId) || !this.doc.get(target.objectId)) {
+      this.clearFaceAlign();
+      this.emit();
+      return;
+    }
+
+    const delta = computeFaceAlignDelta(
+      { centroid: moving.centroid, normal: moving.normal },
+      { centroid: target.centroid, normal: target.normal },
+      {
+        mode: this.faceAlignMode,
+        offset: this.faceAlignOffset,
+        alignCenter: this.faceAlignCenter,
+      },
+    );
+    const nextWorld = new THREE.Matrix4().multiplyMatrices(delta, startWorld);
+
+    this.commandManager.run(initial ? '面对齐' : '调整面对齐', () => {
+      this.doc.setWorldMatrix(moving.objectId, nextWorld);
+      this.assemblySolver.solve();
+    });
+
+    this.faceAlignApplied = true;
+    this.selection = [moving.objectId];
+    this.refreshAll();
+
+    // 高亮变换后的移动面与目标参考面
+    const movedPositions = new Array<number>(moving.worldPositions.length);
+    const v = new THREE.Vector3();
+    for (let i = 0; i + 2 < moving.worldPositions.length; i += 3) {
+      v.set(moving.worldPositions[i], moving.worldPositions[i + 1], moving.worldPositions[i + 2]).applyMatrix4(delta);
+      movedPositions[i] = v.x;
+      movedPositions[i + 1] = v.y;
+      movedPositions[i + 2] = v.z;
+    }
+    const movedCentroid = moving.centroid.clone().applyMatrix4(delta);
+    const movedNormal = moving.normal.clone().transformDirection(delta).normalize();
+    this.faceAlignOverlay.show(
+      { worldPositions: movedPositions, centroid: movedCentroid, normal: movedNormal },
+      target,
+    );
+
+    const modeText = this.faceAlignMode === 'mate' ? '面对面贴合' : '同向齐平';
+    const offsetText = this.faceAlignOffset !== 0 ? `，偏移 ${this.faceAlignOffset} mm` : '';
+    this.setStatus(`已将 ${moving.objectName} 对齐到 ${target.objectName}（${modeText}${offsetText}）`);
+  }
+
+  // ---------------------------------------------------------------- 对齐参考线
+
+  setGuidesEnabled(enabled: boolean): void {
+    this.guidesEnabled = enabled;
+    if (!enabled) this.alignmentGuides.clear();
+    this.emit();
+  }
+
+  private updateAlignmentGuides(): void {
+    if (!this.guidesEnabled) {
+      this.alignmentGuides.clear();
+      return;
+    }
+    const ids = this.topLevelSelection(this.selection).filter((id) => {
+      const o = this.doc.get(id);
+      return !!o && o.properties.visible && !this.doc.isLockedInHierarchy(id);
+    });
+    if (!ids.length) {
+      this.alignmentGuides.clear();
+      return;
+    }
+    const movingBox = this.objectRenderer.getSelectionWorldBox(ids);
+    if (!movingBox) {
+      this.alignmentGuides.clear();
+      return;
+    }
+    const movingCenter = movingBox.getCenter(new THREE.Vector3());
+    const movingSize = movingBox.getSize(new THREE.Vector3());
+    const excluded = new Set(ids);
+    const level = this.editContext ? this.doc.childrenOf(this.editContext) : this.doc.roots();
+    const radius = movingSize.length() * 2 + 800;
+    const targets: Array<{
+      center: THREE.Vector3;
+      size: THREE.Vector3;
+      name: string;
+      distance: number;
+    }> = [];
+
+    for (const obj of level) {
+      if (excluded.has(obj.id) || !this.doc.isVisibleInHierarchy(obj.id)) continue;
+      const box = this.objectRenderer.getWorldBox(obj.id);
+      if (!box) continue;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const distance = center.distanceTo(movingCenter);
+      if (distance > radius + size.length()) continue;
+      targets.push({ center, size, name: obj.name, distance });
+    }
+
+    targets.sort((a, b) => a.distance - b.distance);
+    const nearest = targets.slice(0, 4);
+    if (!nearest.length) {
+      this.alignmentGuides.clear();
+      return;
+    }
+    this.alignmentGuides.show(
+      movingCenter,
+      movingSize,
+      nearest,
+      Math.max(2, this.gridStep * 0.5),
+    );
+  }
+
+  // ---------------------------------------------------------------- 草图拉伸
+
+  setSketchShape(shape: 'rect' | 'circle'): void {
+    this.sketchShape = shape;
+    this.sketchPoints = [];
+    this.sketchOverlay.clear();
+    this.tool = 'sketch';
+    this.elementMode = 'object';
+    this.clearSubElement();
+    this.clearMeasure();
+    this.attachTransformControls();
+    this.emit();
+    this.setStatus(
+      shape === 'rect'
+        ? '草图拉伸：在地面点击两个对角点'
+        : '草图拉伸：在地面点击圆心，再点击半径点',
+    );
+  }
+
+  setSketchHeight(height: number): void {
+    if (!Number.isFinite(height) || height <= 0) return;
+    this.sketchHeight = height;
+    this.emit();
+  }
+
+  cancelSketch(): void {
+    this.clearSketch();
+    this.emit();
+    this.setStatus('已取消草图');
+  }
+
+  private clearSketch(): void {
+    this.sketchPoints = [];
+    this.sketchOverlay.clear();
+  }
+
+  private groundPoint(raycaster: THREE.Raycaster): THREE.Vector3 | null {
+    const point = new THREE.Vector3();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    if (!raycaster.ray.intersectPlane(plane, point)) return null;
+    return new THREE.Vector3(
+      snapTo(point.x, this.gridStep),
+      0,
+      snapTo(point.z, this.gridStep),
+    );
+  }
+
+  private handleSketchClick(raycaster: THREE.Raycaster): boolean {
+    if (this.tool !== 'sketch') return false;
+    const point = this.groundPoint(raycaster);
+    if (!point) return true;
+
+    if (this.sketchPoints.length === 0) {
+      this.sketchPoints = [point];
+      this.sketchOverlay.showPoint(point);
+      this.setStatus(
+        this.sketchShape === 'rect'
+          ? '已确定第一个角点，点击对角点完成矩形'
+          : '已确定圆心，点击半径点完成圆',
+      );
+      this.emit();
+      return true;
+    }
+
+    const first = this.sketchPoints[0];
+    const height = Math.max(1, this.sketchHeight);
+    let newId = '';
+
+    if (this.sketchShape === 'rect') {
+      const width = Math.abs(point.x - first.x);
+      const depth = Math.abs(point.z - first.z);
+      if (width < 0.5 || depth < 0.5) {
+        this.setStatus('矩形过小，请重新点击对角点');
+        return true;
+      }
+      const cx = (first.x + point.x) / 2;
+      const cz = (first.z + point.z) / 2;
+      this.commandManager.run('拉伸草图', () => {
+        const obj = this.doc.createSolid(
+          'box',
+          { width, height, depth },
+          [cx, height / 2, cz],
+        );
+        newId = obj.id;
+        this.assemblySolver.solve();
+      });
+      this.setStatus(`已拉伸矩形 ${width.toFixed(1)} × ${depth.toFixed(1)} × ${height} mm`);
+    } else {
+      const radius = Math.hypot(point.x - first.x, point.z - first.z);
+      if (radius < 0.5) {
+        this.setStatus('半径过小，请重新点击半径点');
+        return true;
+      }
+      this.commandManager.run('拉伸草图', () => {
+        const obj = this.doc.createSolid(
+          'cylinder',
+          { radius, height },
+          [first.x, height / 2, first.z],
+        );
+        newId = obj.id;
+        this.assemblySolver.solve();
+      });
+      this.setStatus(`已拉伸圆形 R${radius.toFixed(1)} × ${height} mm`);
+    }
+
+    this.selection = newId ? [newId] : [];
+    this.clearSketch();
+    this.refreshAll();
+    return true;
+  }
+
+  private handleSketchMove(raycaster: THREE.Raycaster): void {
+    if (this.tool !== 'sketch' || this.sketchPoints.length !== 1) return;
+    const point = this.groundPoint(raycaster);
+    if (!point) return;
+    if (this.sketchShape === 'rect') {
+      this.sketchOverlay.showRect(this.sketchPoints[0], point);
+    } else {
+      const radius = Math.hypot(
+        point.x - this.sketchPoints[0].x,
+        point.z - this.sketchPoints[0].z,
+      );
+      this.sketchOverlay.showCircle(this.sketchPoints[0], radius);
+    }
+  }
+
   // ---------------------------------------------------------------- 测量工具
 
+  setMeasureMode(mode: 'surface' | 'centerline'): void {
+    this.measureMode = mode;
+    this.emit();
+    this.setStatus(
+      mode === 'centerline'
+        ? '中心线测量：选择轴向，然后点击两个物体'
+        : '表面测量：点击表面 / 顶点 / 边取两个目标',
+    );
+  }
+
+  setMeasureAxis(axis: 'x' | 'y' | 'z'): void {
+    this.measureAxis = axis;
+    this.emit();
+    this.setStatus(`中心线轴向：${axis.toUpperCase()}`);
+  }
+
   clearMeasure(): void {
+    this.measureTargets = [];
     this.measurePoints = [];
     this.measureResult = null;
     this.measureOverlay.clear();
@@ -834,8 +1536,7 @@ export class CADApp {
       return (
         !!obj &&
         obj.properties.selectable &&
-        this.doc.isVisibleInHierarchy(id) &&
-        !this.doc.isLockedInHierarchy(id)
+        this.doc.isVisibleInHierarchy(id)
       );
     });
     for (const mesh of meshes) mesh.updateWorldMatrix(true, false);
@@ -845,56 +1546,158 @@ export class CADApp {
 
     const hit = hits[0];
     const node = hit.object as THREE.Mesh;
+    const objectId = (node.userData.cadId as string | undefined) ?? null;
+    const obj = this.doc.get(objectId ?? '');
     const width = this.sceneManager.renderer.domElement.clientWidth;
     const height = this.sceneManager.renderer.domElement.clientHeight;
+    let target: MeasureTarget;
 
-    let point = hit.point.clone();
-    const vertex = pickVertex(getVertices(node.geometry), node, this.sceneManager.camera, width, height, pointer, 10);
-    if (vertex) {
-      point = vertex.world.clone();
+    if (this.measureMode === 'centerline') {
+      if (!obj || !objectId) return true;
+      const box = this.objectRenderer.getWorldBox(objectId);
+      if (!box) return true;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const axis = this.measureAxis;
+      const axisIndex = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+      const direction = new THREE.Vector3(
+        axis === 'x' ? 1 : 0,
+        axis === 'y' ? 1 : 0,
+        axis === 'z' ? 1 : 0,
+      );
+      const halfLength =
+        Math.max(40, size.getComponent(axisIndex) * 0.65) + Math.max(50, size.length() * 0.15);
+      target = {
+        kind: 'centerline',
+        origin: center,
+        direction,
+        halfLength,
+        objectId,
+        label: `${obj.name} · ${axis.toUpperCase()} 中心线`,
+        detail: axis,
+      };
     } else {
-      // 导入模型网格稠密，跳过边吸附避免 EdgesGeometry 卡顿
-      const modelId = node.userData.cadId as string | undefined;
-      const isModelMesh = !!modelId && this.doc.get(modelId)?.type === 'model';
-      if (!isModelMesh) {
-        const edge = pickEdge(getEdges(node.geometry), node, this.sceneManager.camera, width, height, pointer, 8);
-        if (edge) point = edge.point.clone();
+      let point = hit.point.clone();
+      let pickKind = '表面';
+      const vertex = pickVertex(
+        getVertices(node.geometry),
+        node,
+        this.sceneManager.camera,
+        width,
+        height,
+        pointer,
+        10,
+      );
+      if (vertex) {
+        point = vertex.world.clone();
+        pickKind = '顶点';
+      } else {
+        const isModelMesh = !!objectId && this.doc.get(objectId)?.type === 'model';
+        if (!isModelMesh) {
+          const edge = pickEdge(
+            getEdges(node.geometry),
+            node,
+            this.sceneManager.camera,
+            width,
+            height,
+            pointer,
+            8,
+          );
+          if (edge) {
+            point = edge.point.clone();
+            pickKind = '边';
+          }
+        }
+      }
+      target = {
+        kind: 'point',
+        point,
+        objectId,
+        label: `${obj?.name ?? '点'} · ${pickKind}`,
+        detail: pickKind,
+      };
+    }
+
+    if (this.measureTargets.length >= 2) this.measureTargets = [];
+    this.measureTargets.push(target);
+
+    this.measurePoints = [];
+    this.measureResult = null;
+    if (this.measureTargets.length === 1) {
+      this.measurePoints =
+        target.kind === 'point' ? [target.point.clone()] : [target.origin.clone()];
+      this.setStatus(`已选：${target.label}，点击第二个目标`);
+    } else {
+      const result = computeMeasure(this.measureTargets[0], this.measureTargets[1]);
+      this.measureResult = result;
+      this.measurePoints = [result.aPoint.clone(), result.bPoint.clone()];
+      if (result.kind === 'point-point') {
+        this.setStatus(`测量距离：${round(result.distance, 2)} mm`);
+      } else if (result.perpendicular !== null) {
+        this.setStatus(
+          `${result.kindLabel}：垂直 ${round(result.perpendicular, 2)} mm` +
+            (result.along !== null ? ` · 轴向偏移 ${round(result.along, 2)} mm` : ''),
+        );
+      } else {
+        this.setStatus(`${result.kindLabel}：${round(result.distance, 2)} mm`);
       }
     }
 
-    if (this.measurePoints.length >= 2) this.measurePoints = [];
-    this.measurePoints.push(point);
-
-    const radius = Math.max(
-      1,
-      this.sceneManager.camera.position.distanceTo(point) * 0.0045,
-    );
-
-    if (this.measurePoints.length === 2) {
-      const [a, b] = this.measurePoints;
-      const result = {
-        distance: a.distanceTo(b),
-        dx: b.x - a.x,
-        dy: b.y - a.y,
-        dz: b.z - a.z,
-      };
-      this.measureResult = result;
-      this.measureOverlay.show(this.measurePoints, radius, `${round(result.distance, 2)} mm`);
-      this.setStatus(`测量距离：${round(result.distance, 2)} mm`);
-    } else {
-      this.measureResult = null;
-      this.measureOverlay.show(this.measurePoints, radius);
-      this.setStatus('已取第一点，点击第二点（可吸附到顶点 / 边）');
-    }
+    this.renderMeasureOverlay();
     this.emit();
     return true;
+  }
+
+  private renderMeasureOverlay(): void {
+    const guides: Array<{ a: THREE.Vector3; b: THREE.Vector3; color: number }> = [];
+    for (const target of this.measureTargets) {
+      if (target.kind !== 'centerline') continue;
+      const index =
+        Math.abs(target.direction.x) > 0.5 ? 0 : Math.abs(target.direction.y) > 0.5 ? 1 : 2;
+      const color = [0xe5645c, 0x5fc47a, 0x5b8def][index];
+      guides.push({
+        a: target.origin.clone().addScaledVector(target.direction, -target.halfLength),
+        b: target.origin.clone().addScaledVector(target.direction, target.halfLength),
+        color,
+      });
+    }
+
+    const anchor = this.measurePoints[0] ?? new THREE.Vector3();
+    const radius = Math.max(
+      1,
+      this.sceneManager.camera.position.distanceTo(anchor) * 0.0045,
+    );
+
+    let label: string | undefined;
+    if (this.measureResult) {
+      const r = this.measureResult;
+      if (r.kind === 'point-point') {
+        label = `${round(r.distance, 2)} mm`;
+      } else if (r.perpendicular !== null) {
+        label =
+          `${r.kindLabel} · 垂直 ${round(r.perpendicular, 2)} mm` +
+          (r.along !== null ? ` · 轴向 ${round(r.along, 2)} mm` : '');
+      } else {
+        label = `${r.kindLabel} · ${round(r.distance, 2)} mm`;
+      }
+    } else if (this.measureTargets.length === 1) {
+      label = this.measureTargets[0].label;
+    }
+
+    this.measureOverlay.show(this.measurePoints, radius, label, guides);
   }
 
   // ---------------------------------------------------------------- 子元素
 
   setElementMode(mode: ElementMode): void {
     this.elementMode = mode;
-    if (mode !== 'object') this.tool = 'select';
+    if (mode !== 'object') {
+      this.tool = 'select';
+      this.clearMeasure();
+      this.clearSketch();
+      this.clearFaceAlign();
+      this.alignmentGuides.clear();
+    }
     this.clearSubElement();
     this.attachTransformControls();
     this.emit();
@@ -1084,14 +1887,21 @@ export class CADApp {
       this.tool === 'resize' &&
         singleSolid &&
         (isPrimitiveType(singleSolid.type) || isModelType(singleSolid.type)) &&
-        singleSolid.properties.visible &&
-        !this.doc.isLockedInHierarchy(singleSolid.id)
+        this.doc.isVisibleInHierarchy(singleSolid.id) &&
+        !this.doc.isLockedInHierarchy(singleSolid.id) &&
+        !this.isFixed(singleSolid.id)
         ? singleSolid.id
         : null,
     );
     this.resizeGizmo.setEnabled(this.tool === 'resize');
 
-    if (this.tool === 'select' || this.tool === 'resize' || this.tool === 'measure') {
+    if (
+      this.tool === 'select' ||
+      this.tool === 'resize' ||
+      this.tool === 'measure' ||
+      this.tool === 'sketch' ||
+      this.tool === 'faceAlign'
+    ) {
       this.tcHelper.visible = false;
       return;
     }
@@ -1100,7 +1910,7 @@ export class CADApp {
       const o = this.doc.get(id);
       return (
         !!o &&
-        o.properties.visible &&
+        this.doc.isVisibleInHierarchy(id) &&
         !this.doc.isLockedInHierarchy(id) &&
         !this.isFixed(id)
       );
@@ -1146,10 +1956,18 @@ export class CADApp {
     this.sceneManager.controls.enabled = !dragging;
     if (dragging) {
       this.draggingBefore = this.commandManager.begin();
-      const ids = this.topLevelSelection(this.selection).filter((id) => {
+      let ids = this.topLevelSelection(this.selection).filter((id) => {
         const o = this.doc.get(id);
-        return !!o && !this.doc.isLockedInHierarchy(id) && !this.isFixed(id);
+        return (
+          !!o &&
+          this.doc.isVisibleInHierarchy(id) &&
+          !this.doc.isLockedInHierarchy(id) &&
+          !this.isFixed(id)
+        );
       });
+      if (this.tool === 'scale') {
+        ids = ids.filter((id) => this.doc.get(id)?.type === 'group');
+      }
       this.capturePrecisionContext(ids);
       this.snapEngine.beginDrag(ids);
       if (this.proxy) {
@@ -1160,6 +1978,7 @@ export class CADApp {
       }
     } else {
       this.snapEngine.endDrag();
+      this.alignmentGuides.clear();
       this.applyPrecision();
       this.snapType = null;
       if (this.draggingBefore) {
@@ -1171,8 +1990,7 @@ export class CADApp {
         this.draggingBefore = null;
         if (changed) this.setStatus(`${label}完成`);
       }
-      this.refreshAll(false);
-      this.objectRenderer.sync(this.doc);
+      this.refreshAll();
     }
   };
 
@@ -1180,6 +1998,8 @@ export class CADApp {
     const mode = this.tool;
     if (this.proxy) {
       this.applyMultiTransform(mode);
+      if (mode === 'translate') this.updateAlignmentGuides();
+      else this.alignmentGuides.clear();
       this.emitSoon();
       return;
     }
@@ -1203,6 +2023,8 @@ export class CADApp {
     obj.transform.rotation = [node.rotation.x, node.rotation.y, node.rotation.z];
     obj.transform.scale = [node.scale.x, node.scale.y, node.scale.z];
     this.objectRenderer.sync(this.doc);
+    if (mode === 'translate') this.updateAlignmentGuides();
+    else this.alignmentGuides.clear();
     this.emitSoon();
   };
 
@@ -1608,7 +2430,7 @@ export class CADApp {
       newId = obj.id;
     });
     this.selection = newId ? [newId] : [];
-    this.tool = 'translate';
+    this.setTool('translate');
     this.refreshAll();
     this.setStatus(`已添加${labelOf(type)}`);
   }
@@ -1662,11 +2484,16 @@ export class CADApp {
   }
 
   ungroupSelection(): void {
-    const groups = this.topLevelSelection(this.selection).filter(
+    const allGroups = this.topLevelSelection(this.selection).filter(
       (id) => this.doc.get(id)?.type === 'group',
     );
-    if (!groups.length) {
+    if (!allGroups.length) {
       this.setStatus('请选择一个组合');
+      return;
+    }
+    const groups = allGroups.filter((id) => !this.doc.isLockedInHierarchy(id));
+    if (!groups.length) {
+      this.setStatus('所选组合已锁定，无法解组');
       return;
     }
     const freed: string[] = [];
@@ -1691,9 +2518,9 @@ export class CADApp {
     let ok = false;
     this.commandManager.run('对齐', () => {
       ok = this.geometryOps.align(ids, axis, mode);
+      if (ok) this.assemblySolver.solve();
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
+    this.refreshAll();
     this.setStatus(ok ? '已对齐' : '对齐无变化');
   }
 
@@ -1706,9 +2533,9 @@ export class CADApp {
     let ok = false;
     this.commandManager.run('分布', () => {
       ok = this.geometryOps.distribute(ids, axis);
+      if (ok) this.assemblySolver.solve();
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
+    this.refreshAll();
     this.setStatus(ok ? '已均匀分布' : '分布无变化');
   }
 
@@ -1739,7 +2566,7 @@ export class CADApp {
     }
 
     try {
-      const obj = this.doc.createMesh(result.geometry, result.name);
+      const obj = this.doc.createMesh(result.geometry, result.name, result.center);
       for (const id of ids) this.doc.remove(id);
       const label = op === 'union' ? '布尔并集' : op === 'subtract' ? '布尔差集' : '布尔交集';
       this.commandManager.commit(label, before);
@@ -1864,7 +2691,7 @@ export class CADApp {
     }
 
     try {
-      const newObj = this.doc.createMesh(result.geometry, result.name);
+      const newObj = this.doc.createMesh(result.geometry, result.name, result.center);
       this.doc.remove(objectId);
       this.assemblySolver.solve();
       this.commandManager.commit(mode === 'extrude' ? '拉伸面' : '切除面', before);
@@ -1910,26 +2737,41 @@ export class CADApp {
       return;
     }
     if (this.doc.isLockedInHierarchy(ids[0]) && this.doc.isLockedInHierarchy(ids[1])) {
-      this.setStatus('两个对象都已锁定 / 固定，约束不会产生位移');
+      this.setStatus('两个对象都已锁定 / 固定，约束不会产生变化');
       return;
     }
-    if (type === 'distance' && (!axis || !Number.isFinite(value))) {
-      this.setStatus('距离约束需要轴与数值');
+    if ((type === 'distance' || type === 'angle') && (!axis || !Number.isFinite(value))) {
+      this.setStatus(type === 'distance' ? '距离约束需要轴与数值' : '角度约束需要轴与角度');
+      return;
+    }
+    if (type === 'perpendicular' && !axis) {
+      this.setStatus('垂直约束需要选择旋转轴');
       return;
     }
 
+    const useAxis =
+      type === 'distance' || type === 'angle' || type === 'perpendicular'
+        ? axis ?? 'y'
+        : undefined;
+    const useValue = type === 'distance' || type === 'angle' ? value : undefined;
+
     this.commandManager.run('添加装配约束', () => {
-      this.doc.addConstraint(
-        type,
-        ids[0],
-        ids[1],
-        type === 'distance' ? axis : undefined,
-        type === 'distance' ? value : undefined,
-      );
+      this.doc.addConstraint(type, ids[0], ids[1], useAxis, useValue);
       this.assemblySolver.solve();
     });
     this.refreshAll();
-    const label = type === 'coincident' ? '重合' : type === 'concentric' ? '同轴' : '距离';
+    const label =
+      type === 'coincident'
+        ? '重合'
+        : type === 'concentric'
+          ? '同轴'
+          : type === 'distance'
+            ? '距离'
+            : type === 'parallel'
+              ? '平行'
+              : type === 'perpendicular'
+                ? '垂直'
+                : '角度';
     this.setStatus(`已添加${label}约束`);
   }
 
@@ -1972,23 +2814,6 @@ export class CADApp {
       this.setStatus('请先选择要镜像的对象');
       return;
     }
-    const containsModel = ids.some((id) => {
-      const root = this.doc.get(id);
-      if (!root) return false;
-      if (root.type === 'model') return true;
-      const stack = [...root.children];
-      while (stack.length) {
-        const child = this.doc.get(stack.pop()!);
-        if (!child) continue;
-        if (child.type === 'model') return true;
-        stack.push(...child.children);
-      }
-      return false;
-    });
-    if (containsModel) {
-      this.setStatus('镜像暂不支持导入模型，请使用复制/阵列');
-      return;
-    }
     let newIds: string[] = [];
     this.commandManager.run('镜像', () => {
       const copies = this.groupManager.duplicate(ids, [0, 0, 0]);
@@ -2023,6 +2848,14 @@ export class CADApp {
     const src = this.doc.get(srcId);
     const copy = this.doc.get(copyId);
     if (!src || !copy) return;
+
+    if (copy.type === 'model' && copy.model) {
+      const signs: [number, number, number] = copy.model.mirror
+        ? [...copy.model.mirror]
+        : [1, 1, 1];
+      signs[axis] = -signs[axis];
+      copy.model.mirror = signs;
+    }
 
     if (
       copy.type === 'mesh' &&
@@ -2162,41 +2995,54 @@ export class CADApp {
   setTransformField(id: string, field: 'position' | 'rotation' | 'scale', axis: 0 | 1 | 2, value: number): void {
     const obj = this.doc.get(id);
     if (!obj || !Number.isFinite(value)) return;
+    if (this.doc.isLockedInHierarchy(id) || this.isFixed(id)) {
+      this.setStatus('对象已锁定或固定，无法修改变换');
+      return;
+    }
     this.commandManager.run('修改变换', () => {
       obj.transform[field][axis] = value;
       this.assemblySolver.solve();
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
+    this.refreshAll();
   }
 
   /** 以世界坐标修改单轴位置（属性面板显示世界坐标） */
   setWorldPosition(id: string, axis: 0 | 1 | 2, value: number): void {
     const obj = this.doc.get(id);
     if (!obj || !Number.isFinite(value)) return;
+    if (this.doc.isLockedInHierarchy(id) || this.isFixed(id)) {
+      this.setStatus('对象已锁定或固定，无法移动');
+      return;
+    }
     this.commandManager.run('移动', () => {
       const m = this.doc.worldMatrix(id);
       m.elements[12 + axis] = value;
       this.doc.setWorldMatrix(id, m);
       this.assemblySolver.solve();
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
+    this.refreshAll();
   }
 
   centerGroupPivot(id: string): void {
+    if (this.doc.isLockedInHierarchy(id)) {
+      this.setStatus('组合已锁定，无法修改枢轴');
+      return;
+    }
     let ok = false;
     this.commandManager.run('枢轴居中', () => {
       ok = this.groupManager.centerPivot(id);
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
+    this.refreshAll();
     this.setStatus(ok ? '枢轴已居中' : '枢轴无变化');
   }
 
   setGeometryParam(id: string, key: string, value: number): void {
     const obj = this.doc.get(id);
     if (!obj || !obj.geometry || !Number.isFinite(value)) return;
+    if (this.doc.isLockedInHierarchy(id)) {
+      this.setStatus('对象已锁定，无法修改尺寸');
+      return;
+    }
     if (['width', 'height', 'depth', 'radius'].includes(key) && value <= 0) return;
 
     if (key === 'fillet' || key === 'chamfer') {
@@ -2223,9 +3069,7 @@ export class CADApp {
       }
       this.assemblySolver.solve();
     });
-    this.refreshAll(false);
-    this.objectRenderer.sync(this.doc);
-    this.emit();
+    this.refreshAll();
   }
 
   // ---------------------------------------------------------------- 撤销 / 重做
@@ -2234,6 +3078,8 @@ export class CADApp {
     const label = this.commandManager.undo();
     if (label) {
       this.clearMeasure();
+      this.clearSketch();
+      this.clearFaceAlign();
       this.refreshAll();
       this.setStatus(`撤销：${label}`);
     }
@@ -2243,6 +3089,8 @@ export class CADApp {
     const label = this.commandManager.redo();
     if (label) {
       this.clearMeasure();
+      this.clearSketch();
+      this.clearFaceAlign();
       this.refreshAll();
       this.setStatus(`重做：${label}`);
     }
@@ -2309,7 +3157,25 @@ export class CADApp {
       return;
     }
     if (ev.key === 'Escape') {
-      if (this.tool === 'measure' && this.measurePoints.length) {
+      if (this.tool === 'sketch') {
+        if (this.sketchPoints.length) {
+          this.clearSketch();
+          this.emit();
+          this.setStatus('已取消草图轮廓');
+        } else {
+          this.setTool('select');
+        }
+        return;
+      }
+      if (this.tool === 'faceAlign') {
+        if (this.faceAlignMoving) {
+          this.resetFaceAlign();
+        } else {
+          this.cancelFaceAlign();
+        }
+        return;
+      }
+      if (this.tool === 'measure' && this.measureTargets.length) {
         this.clearMeasure();
         this.emit();
         this.setStatus('已清除测量');
@@ -2339,8 +3205,18 @@ export class CADApp {
   async importJsonFile(file: File): Promise<void> {
     try {
       const text = await file.text();
-      const data = JSON.parse(text) as CADDocumentData;
-      this.loadDocument(data);
+      const parsed = JSON.parse(text) as Partial<CADDocumentData> | null;
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        !parsed.objects ||
+        typeof parsed.objects !== 'object' ||
+        !Array.isArray(parsed.rootIds)
+      ) {
+        this.setStatus('导入失败：文件不是有效的 CAD JSON');
+        return;
+      }
+      this.loadDocument(parsed as CADDocumentData);
     } catch {
       this.setStatus('导入失败：文件不是有效的 CAD JSON');
     }
@@ -2353,6 +3229,7 @@ export class CADApp {
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
     if (this.pendingEmit !== null) cancelAnimationFrame(this.pendingEmit);
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('pagehide', this.onPageHide);
     this.transformControls.removeEventListener('dragging-changed', this.onTcDraggingChanged);
     this.transformControls.removeEventListener('objectChange', this.onTcObjectChange);
     this.transformControls.detach();
@@ -2361,6 +3238,9 @@ export class CADApp {
     this.resizeGizmo.dispose();
     this.subElementOverlay.dispose();
     this.measureOverlay.dispose();
+    this.sketchOverlay.dispose();
+    this.alignmentGuides.dispose();
+    this.faceAlignOverlay.dispose();
     this.objectRenderer.dispose();
     this.interaction.dispose();
     this.sceneManager.dispose();
@@ -2404,6 +3284,40 @@ function mirrorWorldMatrix(world: THREE.Matrix4, axis: 0 | 1 | 2): THREE.Matrix4
   return new THREE.Matrix4().compose(position, mirroredQuat, scale);
 }
 
+function reverseGeometryWinding(geometry: THREE.BufferGeometry): void {
+  const index = geometry.getIndex();
+  if (index) {
+    const arr = index.array;
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      const tmp = arr[i + 1];
+      arr[i + 1] = arr[i + 2];
+      arr[i + 2] = tmp;
+    }
+    index.needsUpdate = true;
+    return;
+  }
+  const pos = geometry.getAttribute('position');
+  if (!pos) return;
+  const norm = geometry.getAttribute('normal');
+  const count = Math.floor(pos.count / 3);
+  for (let t = 0; t < count; t++) {
+    const a = t * 3 + 1;
+    const b = t * 3 + 2;
+    for (let k = 0; k < 3; k++) {
+      const tmp = pos.getComponent(a, k);
+      pos.setComponent(a, k, pos.getComponent(b, k));
+      pos.setComponent(b, k, tmp);
+      if (norm) {
+        const nt = norm.getComponent(a, k);
+        norm.setComponent(a, k, norm.getComponent(b, k));
+        norm.setComponent(b, k, nt);
+      }
+    }
+  }
+  pos.needsUpdate = true;
+  if (norm) norm.needsUpdate = true;
+}
+
 function labelOf(type: PrimitiveType): string {
   return type === 'box' ? '长方体' : type === 'sphere' ? '球体' : '圆柱体';
 }
@@ -2421,15 +3335,4 @@ function emptyData(): CADDocumentData {
   };
 }
 
-function loadStoredDocument(): CADDocumentData | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw) as CADDocumentData;
-    if (!data || typeof data !== 'object' || !data.objects || !Object.keys(data.objects).length) return null;
-    return data;
-  } catch {
-    return null;
-  }
-}
 

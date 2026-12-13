@@ -7,6 +7,14 @@ import { StatusBar } from './components/StatusBar';
 import { ViewportOverlay } from './components/ViewportOverlay';
 import { ContextMenu } from './components/ContextMenu';
 
+const DEBUG_HOOK = (() => {
+  if (typeof window === 'undefined') return false;
+  return (
+    import.meta.env.DEV ||
+    new URLSearchParams(window.location.search).has('debug')
+  );
+})();
+
 export default function App() {
   const hostRef = useRef<HTMLDivElement>(null);
   const [app, setApp] = useState<CADApp | null>(null);
@@ -18,7 +26,7 @@ export default function App() {
     try {
       instance = new CADApp(hostRef.current);
       setApp(instance);
-      if (import.meta.env.DEV) {
+      if (DEBUG_HOOK) {
         (window as unknown as { __cad?: CADApp }).__cad = instance;
       }
     } catch (err) {
@@ -27,7 +35,7 @@ export default function App() {
     }
     return () => {
       instance?.dispose();
-      if (import.meta.env.DEV) {
+      if (DEBUG_HOOK) {
         const w = window as unknown as { __cad?: CADApp };
         if (w.__cad === instance) delete w.__cad;
       }

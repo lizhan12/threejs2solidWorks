@@ -34,6 +34,12 @@ export class SceneManager {
   grid: THREE.GridHelper;
   gridMajor: THREE.GridHelper;
   axes: THREE.Group;
+  private coverageExtent = 2000;
+  private coverageCenter = new THREE.Vector3();
+  private renderStep = 10;
+  private majorStep = 100;
+  private minorCells = 200;
+  private majorCells = 20;
 
   private resizeObserver: ResizeObserver;
   private raf = 0;
@@ -85,7 +91,7 @@ export class SceneManager {
     this.controls = this.createControls();
 
     this.setupLights();
-    this.grid = this.createGrid(10);
+    this.grid = this.createGrid();
     this.scene.add(this.grid);
     this.gridMajor = this.createMajorGrid();
     this.scene.add(this.gridMajor);
@@ -134,48 +140,115 @@ export class SceneManager {
     this.scene.add(rim);
   }
 
-  private createGrid(step: number): THREE.GridHelper {
-    const extent = this.gridExtent;
-    const divisions = Math.round(extent / step);
-    const grid = new THREE.GridHelper(extent, divisions, 0x59657a, 0x3c4553);
+  private createGrid(): THREE.GridHelper {
+    const divisions = Math.max(1, this.minorCells);
+    const grid = new THREE.GridHelper(this.coverageExtent, divisions, 0x59657a, 0x3c4553);
     const mat = grid.material as THREE.Material | THREE.Material[];
     (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
       m.transparent = true;
       m.opacity = 0.6;
+      m.depthWrite = false;
     });
+    grid.renderOrder = 0;
+    grid.position.set(this.coverageCenter.x, 0, this.coverageCenter.z);
     grid.userData.isGrid = true;
     return grid;
   }
 
   private createMajorGrid(): THREE.GridHelper {
-    const grid = new THREE.GridHelper(this.gridExtent, this.gridExtent / 100, 0x6f7d95, 0x525e72);
+    const divisions = Math.max(1, this.majorCells);
+    const grid = new THREE.GridHelper(this.coverageExtent, divisions, 0x6f7d95, 0x525e72);
     const mat = grid.material as THREE.Material | THREE.Material[];
     (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
       m.transparent = true;
       m.opacity = 0.55;
       m.depthWrite = false;
     });
-    grid.position.y = 0.02;
+    grid.renderOrder = 1;
+    grid.position.set(this.coverageCenter.x, 0, this.coverageCenter.z);
     grid.userData.isGrid = true;
     return grid;
   }
 
   get gridExtent(): number {
-    return 2000;
+    return this.coverageExtent;
+  }
+
+  get gridCenter(): THREE.Vector3 {
+    return this.coverageCenter.clone();
+  }
+
+  /**
+   * 让网格覆盖场景物体与当前相机视野；只会扩大覆盖范围，避免频繁缩放闪烁。
+   * 网格线中心对齐到渲染步长，保持线落在整毫米坐标上。
+   */
+  setGridCoverage(centerX: number, centerZ: number, extent: number): void {
+    const needed = Math.max(2000, extent, this.coverageExtent);
+    let renderStep = this.gridStep;
+    const maxDivisions = 1000;
+    while (needed / renderStep > maxDivisions) renderStep *= 10;
+
+    // 主网格固定为每 N 条次网格线一条，且主网格格数取偶数，保证主/次网格线严格重合且始终对齐原点
+    const cellsPerMajor = renderStep >= 10 ? 10 : Math.max(1, Math.round(100 / renderStep));
+    const majorStep = renderStep * cellsPerMajor;
+    const majorCells = Math.max(2, Math.ceil(needed / majorStep / 2) * 2);
+    const minorCells = majorCells * cellsPerMajor;
+    const alignedExtent = minorCells * renderStep;
+
+    const snappedX = Math.round(centerX / majorStep) * majorStep;
+    const snappedZ = Math.round(centerZ / majorStep) * majorStep;
+    const centerMoved =
+      Math.abs(snappedX - this.coverageCenter.x) > this.coverageExtent * 0.12 ||
+      Math.abs(snappedZ - this.coverageCenter.z) > this.coverageExtent * 0.12;
+    const changed =
+      centerMoved ||
+      minorCells !== this.minorCells ||
+      renderStep !== this.renderStep ||
+      Math.abs(alignedExtent - this.coverageExtent) > 1e-6;
+    if (!changed) return;
+
+    this.coverageExtent = alignedExtent;
+    this.coverageCenter.set(snappedX, 0, snappedZ);
+    this.renderStep = renderStep;
+    this.majorStep = majorStep;
+    this.minorCells = minorCells;
+    this.majorCells = majorCells;
+    this.rebuildGrids();
+  }
+
+  private gridVisible = true;
+
+  private rebuildGrids(): void {
+    this.scene.remove(this.grid);
+    this.grid.geometry.dispose();
+    const oldMat = this.grid.material as THREE.Material | THREE.Material[];
+    (Array.isArray(oldMat) ? oldMat : [oldMat]).forEach((m) => m.dispose());
+    const oldMajorMat = this.gridMajor.material as THREE.Material | THREE.Material[];
+    this.scene.remove(this.gridMajor);
+    this.gridMajor.geometry.dispose();
+    (Array.isArray(oldMajorMat) ? oldMajorMat : [oldMajorMat]).forEach((m) => m.dispose());
+
+    this.grid = this.createGrid();
+    this.gridMajor = this.createMajorGrid();
+    this.grid.visible = this.gridVisible;
+    this.gridMajor.visible = this.gridVisible;
+    this.scene.add(this.grid);
+    this.scene.add(this.gridMajor);
   }
 
   setGridStep(step: number): void {
     if (this.gridStep === step) return;
+    if (!(step > 0)) return;
     this.gridStep = step;
-    this.scene.remove(this.grid);
-    this.grid.geometry.dispose();
-    const mat = this.grid.material as THREE.Material | THREE.Material[];
-    (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
-    this.grid = this.createGrid(step);
-    this.scene.add(this.grid);
+    this.setGridCoverage(
+      this.coverageCenter.x,
+      this.coverageCenter.z,
+      this.coverageExtent,
+    );
   }
 
   setGridVisible(visible: boolean): void {
+    this.gridVisible = visible;
     this.grid.visible = visible;
     this.gridMajor.visible = visible;
     this.axes.visible = visible;

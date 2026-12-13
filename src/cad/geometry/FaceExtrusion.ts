@@ -17,13 +17,22 @@ export function buildFacePrism(
   if (worldTriangles.length < 9 || worldTriangles.length % 9 !== 0) return null;
   if (!Number.isFinite(distance) || distance <= 0) return null;
 
-  const a0 = new THREE.Vector3(worldTriangles[0], worldTriangles[1], worldTriangles[2]);
-  const b0 = new THREE.Vector3(worldTriangles[3], worldTriangles[4], worldTriangles[5]);
-  const c0 = new THREE.Vector3(worldTriangles[6], worldTriangles[7], worldTriangles[8]);
-  const faceNormal = new THREE.Vector3()
-    .subVectors(b0, a0)
-    .cross(new THREE.Vector3().subVectors(c0, a0))
-    .normalize();
+  const a0 = new THREE.Vector3();
+  const b0 = new THREE.Vector3();
+  const c0 = new THREE.Vector3();
+  const ab0 = new THREE.Vector3();
+  const ac0 = new THREE.Vector3();
+  const faceNormal = new THREE.Vector3();
+  for (let i = 0; i + 8 < worldTriangles.length; i += 9) {
+    a0.set(worldTriangles[i], worldTriangles[i + 1], worldTriangles[i + 2]);
+    b0.set(worldTriangles[i + 3], worldTriangles[i + 4], worldTriangles[i + 5]);
+    c0.set(worldTriangles[i + 6], worldTriangles[i + 7], worldTriangles[i + 8]);
+    faceNormal.crossVectors(ab0.subVectors(b0, a0), ac0.subVectors(c0, a0));
+    if (faceNormal.lengthSq() >= 1e-9) {
+      faceNormal.normalize();
+      break;
+    }
+  }
   if (faceNormal.lengthSq() < 1e-9) return null;
 
   const direction = faceNormal.clone().multiplyScalar(mode === 'extrude' ? 1 : -1);
@@ -39,9 +48,10 @@ export function buildFacePrism(
 
   // 边表：无向边计数与有向边，用于提取边界
   const edgeMap = new Map<string, { a: THREE.Vector3; b: THREE.Vector3; count: number }>();
+  const fmt = (n: number) => (Math.abs(n) < 5e-5 ? 0 : n).toFixed(4);
   const keyOf = (p: THREE.Vector3, q: THREE.Vector3) => {
-    const kp = `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)}`;
-    const kq = `${q.x.toFixed(4)},${q.y.toFixed(4)},${q.z.toFixed(4)}`;
+    const kp = `${fmt(p.x)},${fmt(p.y)},${fmt(p.z)}`;
+    const kq = `${fmt(q.x)},${fmt(q.y)},${fmt(q.z)}`;
     return kp < kq ? `${kp}|${kq}` : `${kq}|${kp}`;
   };
 

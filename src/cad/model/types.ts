@@ -19,6 +19,10 @@ export interface ModelRef {
   sourceName: string;
   /** 源模型在 mm 下的包围盒尺寸（已应用导入单位比例） */
   sourceSize: Vec3;
+  /** 模型实例的局部镜像符号（-1 表示该轴镜像）；用于链接模型镜像 */
+  mirror?: [number, number, number];
+  /** 显示用简化比例（1 = 原始精度）；只影响渲染，源文件保持不变 */
+  simplifyRatio?: number;
 }
 
 export interface TransformData {
@@ -64,7 +68,14 @@ export interface CADObject {
   properties: PropertiesData;
 }
 
-export type AssemblyConstraintType = 'fixed' | 'coincident' | 'concentric' | 'distance';
+export type AssemblyConstraintType =
+  | 'fixed'
+  | 'coincident'
+  | 'concentric'
+  | 'distance'
+  | 'parallel'
+  | 'perpendicular'
+  | 'angle';
 
 /** 装配约束（按世界包围盒中心应用；后续 B-Rep 阶段可升级为面/轴约束） */
 export interface AssemblyConstraint {
@@ -108,11 +119,11 @@ export const SNAP_LABEL: Record<SnapType, string> = {
 };
 
 export const SNAP_PRIORITY: Record<SnapType, number> = {
+  center: 1,
   vertex: 2,
   midpoint: 3,
+  face: 4,
   edge: 5,
-  face: 6,
-  center: 7,
   grid: 8,
 };
 

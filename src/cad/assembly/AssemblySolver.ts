@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { degToRad } from '../units/UnitSystem';
 import { CADDocument } from '../model/CADDocument';
 import { AssemblyConstraint } from '../model/types';
 import { ObjectRenderer } from '../../renderer/ObjectRenderer';
@@ -51,7 +52,14 @@ export class AssemblySolver {
     const a = this.doc.get(c.objectA);
     const b = c.objectB ? this.doc.get(c.objectB) : null;
     if (!a || !b) return false;
+    if (a.id === b.id || this.doc.isDescendant(a.id, b.id) || this.doc.isDescendant(b.id, a.id)) {
+      return false;
+    }
     if (fixed.has(a.id) && fixed.has(b.id)) return false;
+
+    if (c.type === 'parallel' || c.type === 'perpendicular' || c.type === 'angle') {
+      return this.applyRotation(c, a, b, fixed);
+    }
 
     const pa = this.doc.worldPosition(a.id);
     const pb = this.doc.worldPosition(b.id);
@@ -88,6 +96,48 @@ export class AssemblySolver {
     const delta = target.sub(pa);
     if (delta.lengthSq() < 1e-8) return false;
     this.doc.translateWorld(a.id, delta);
+    return true;
+  }
+
+  /** 旋转约束：B = delta · A；B 被固定时改为 A = delta⁻¹ · B */
+  private applyRotation(
+    c: AssemblyConstraint,
+    a: { id: string },
+    b: { id: string },
+    fixed: Set<string>,
+  ): boolean {
+    const axisName = c.axis ?? 'y';
+    const axis = new THREE.Vector3(
+      axisName === 'x' ? 1 : 0,
+      axisName === 'y' ? 1 : 0,
+      axisName === 'z' ? 1 : 0,
+    );
+    const delta = new THREE.Quaternion();
+    if (c.type === 'perpendicular') {
+      delta.setFromAxisAngle(axis, Math.PI / 2);
+    } else if (c.type === 'angle') {
+      delta.setFromAxisAngle(axis, degToRad(c.value ?? 0));
+    }
+
+    const bFixed = fixed.has(b.id);
+    if (!bFixed) {
+      const qa = this.doc.worldQuaternion(a.id);
+      const target = delta.clone().multiply(qa);
+      return this.setWorldRotation(b.id, target);
+    }
+    const qb = this.doc.worldQuaternion(b.id);
+    const target = delta.clone().invert().multiply(qb);
+    return this.setWorldRotation(a.id, target);
+  }
+
+  private setWorldRotation(id: string, target: THREE.Quaternion): boolean {
+    const matrix = this.doc.worldMatrix(id);
+    const position = new THREE.Vector3();
+    const quaternion = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    matrix.decompose(position, quaternion, scale);
+    if (quaternion.angleTo(target) < 1e-5) return false;
+    this.doc.setWorldMatrix(id, new THREE.Matrix4().compose(position, target, scale));
     return true;
   }
 }

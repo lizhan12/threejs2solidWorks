@@ -347,11 +347,10 @@ export class SnapEngine {
             continue;
           }
           const b = basis[i];
-          if (b) {
-            const v = local.getComponent(i);
-            gx += b.x * v;
-            gy += b.y * v;
-          }
+          if (!b) return null;
+          const v = local.getComponent(i);
+          gx += b.x * v;
+          gy += b.y * v;
         }
         delta.copy(local.applyQuaternion(constraint.quaternion));
         gap = Math.hypot(gx, gy);
@@ -359,29 +358,14 @@ export class SnapEngine {
       return { delta, gap };
     };
 
-    let best: (SnapHit & { key: string }) | null = null;
-    let bestPriority = Infinity;
-    let bestPx = Infinity;
+    // 综合评分：以屏幕距离为主，类型优先级仅作轻量权重；
+    // 中心对齐给予小幅加分，避免不同尺寸/形状物体的角点、四分点在接近中心时抢占吸附。
+    const scoreOf = (type: SnapType, gap: number): number => {
+      if (type === 'center') return gap - 2.0;
+      return gap + SNAP_PRIORITY[type] * 0.6;
+    };
 
-    // 迟滞：上一次的“运动特征点 ↔ 目标特征点”组合如果仍然接近，保持不动
-    if (this.lastPairKey) {
-      const [anchorKey, candKey] = this.lastPairKey.split('|');
-      const ai = anchors.findIndex((a) => a.key === anchorKey);
-      const ci = this.candidates.findIndex((c) => c.key === candKey);
-      if (ai >= 0 && ci >= 0 && anchorScreens[ai] && candidateScreens[ci]) {
-        const hit = evaluate(ai, anchors[ai], anchorScreens[ai]!, this.candidates[ci], candidateScreens[ci]!);
-        if (hit && hit.gap <= threshold * 1.5) {
-          this.showMarker(this.candidates[ci].position, this.candidates[ci].type, camera);
-          return {
-            position: worldPos.clone().add(hit.delta),
-            type: this.candidates[ci].type,
-            objectId: this.candidates[ci].objectId,
-            screenDistance: hit.gap,
-          };
-        }
-      }
-      this.lastPairKey = null;
-    }
+    let best: (SnapHit & { key: string; score: number }) | null = null;
 
     for (let ai = 0; ai < anchors.length; ai++) {
       const anchor = anchors[ai];
@@ -394,28 +378,154 @@ export class SnapEngine {
         if (!cScreen) continue;
         const hit = evaluate(ai, anchor, aScreen, cand, cScreen);
         if (!hit || hit.gap > threshold) continue;
-        const priority = SNAP_PRIORITY[cand.type];
-        if (priority < bestPriority || (priority === bestPriority && hit.gap < bestPx)) {
-          bestPriority = priority;
-          bestPx = hit.gap;
+        const score = scoreOf(cand.type, hit.gap);
+        if (!best || score < best.score - 1e-6) {
           best = {
             position: worldPos.clone().add(hit.delta),
             type: cand.type,
             objectId: cand.objectId,
             screenDistance: hit.gap,
             key: `${anchor.key}|${cand.key}`,
+            score,
           };
         }
       }
     }
 
+    // 迟滞：仅在没有明显更优的新候选（如更近的中心点）时保持上一次吸附，避免“卡死”在旧角点上
+    if (this.lastPairKey) {
+      const [anchorKey, candKey] = this.lastPairKey.split('|');
+      const ai = anchors.findIndex((a) => a.key === anchorKey);
+      const ci = this.candidates.findIndex((c) => c.key === candKey);
+      if (ai >= 0 && ci >= 0 && anchorScreens[ai] && candidateScreens[ci]) {
+        const cand = this.candidates[ci];
+        const hit = evaluate(ai, anchors[ai], anchorScreens[ai]!, cand, candidateScreens[ci]!);
+        if (hit && hit.gap <= threshold * 1.35) {
+          const lastScore = scoreOf(cand.type, hit.gap);
+          if (!best || lastScore <= best.score + 2.0) {
+            this.showMarker(cand.position, cand.type, camera);
+            return {
+              position: worldPos.clone().add(hit.delta),
+              type: cand.type,
+              objectId: cand.objectId,
+              screenDistance: hit.gap,
+            };
+          }
+        }
+      }
+      this.lastPairKey = null;
+    }
+
     if (best) {
       this.lastPairKey = best.key;
-      // 标记画在目标特征点上（面心 / 角点 / 边中点）
+      // 标记画在目标特征点上（面心 / 角点 / 边中点 / 中心）
       const candKey = best.key.split('|')[1];
       const cand = this.candidates.find((c) => c.key === candKey);
       this.showMarker(cand ? cand.position : best.position, best.type, camera);
       return best;
+    }
+
+    // 多轴拖动（平面拖动 XY/XZ/YZ 或自由拖动）时，支持按单轴独立对齐目标物体中心：
+    // 例如沿 XZ 平面拖动时，X 可先吸附到目标中心 X，Z 仍可自由移动或吸附到另一目标/网格。
+    const enabledCount = (mask[0] ? 1 : 0) + (mask[1] ? 1 : 0) + (mask[2] ? 1 : 0);
+    const centerAnchorIdx = anchors.findIndex((a) => a.type === 'center');
+    if (enabledCount >= 2 && centerAnchorIdx >= 0) {
+      const centerAnchor = anchors[centerAnchorIdx];
+      const centerScreen = anchorScreens[centerAnchorIdx];
+      const axisQuat = constraint ? constraint.quaternion : new THREE.Quaternion();
+      const axisInvQuat = invQuat ?? new THREE.Quaternion();
+
+      // 计算中心锚点沿每个允许轴的屏幕像素灵敏度
+      let centerBasis: Array<ScreenPoint | null>;
+      if (constraint) {
+        centerBasis = axisBasis[centerAnchorIdx];
+      } else {
+        centerBasis = [null, null, null];
+        if (centerScreen) {
+          const step = 10;
+          const unitAxes = [
+            new THREE.Vector3(1, 0, 0),
+            new THREE.Vector3(0, 1, 0),
+            new THREE.Vector3(0, 0, 1),
+          ];
+          for (let i = 0; i < 3; i++) {
+            const moved = this.projectPoint(
+              centerAnchor.position.clone().addScaledVector(unitAxes[i], step),
+              camera,
+              width,
+              height,
+            );
+            if (moved) {
+              centerBasis[i] = {
+                x: (moved.x - centerScreen.x) / step,
+                y: (moved.y - centerScreen.y) / step,
+              };
+            }
+          }
+        }
+      }
+
+      const localDelta = new THREE.Vector3(0, 0, 0);
+      const axisSnapped: [boolean, boolean, boolean] = [false, false, false];
+      let matchedCand: SnapCandidate | null = null;
+      let bestAxisGap = Infinity;
+
+      for (let i = 0; i < 3; i++) {
+        if (!mask[i]) continue;
+        const b = centerBasis[i];
+        if (!b) continue;
+        const pxPerMm = Math.hypot(b.x, b.y);
+        if (pxPerMm < 1e-4) continue;
+
+        let axisBestGap = Infinity;
+        let axisBestLocalDelta = 0;
+        let axisBestCand: SnapCandidate | null = null;
+
+        for (let ci = 0; ci < this.candidates.length; ci++) {
+          const cand = this.candidates[ci];
+          if (cand.type !== 'center') continue;
+          const diffLocal = cand.position
+            .clone()
+            .sub(centerAnchor.position)
+            .applyQuaternion(axisInvQuat);
+          const v = diffLocal.getComponent(i);
+          const pxGap = Math.abs(v) * pxPerMm;
+          if (pxGap <= threshold && pxGap < axisBestGap) {
+            axisBestGap = pxGap;
+            axisBestLocalDelta = v;
+            axisBestCand = cand;
+          }
+        }
+
+        if (axisBestCand) {
+          localDelta.setComponent(i, axisBestLocalDelta);
+          axisSnapped[i] = true;
+          if (axisBestGap < bestAxisGap) {
+            bestAxisGap = axisBestGap;
+            matchedCand = axisBestCand;
+          }
+        }
+      }
+
+      if (matchedCand) {
+        const worldDelta = localDelta.clone().applyQuaternion(axisQuat);
+        const snappedPos = worldPos.clone().add(worldDelta);
+        // 未对齐到中心的允许轴仍按网格步长吸附
+        if (opts.gridStep > 0) {
+          for (const i of [0, 1, 2] as const) {
+            if (mask[i] && !axisSnapped[i]) {
+              snappedPos.setComponent(i, snapTo(snappedPos.getComponent(i), opts.gridStep));
+            }
+          }
+        }
+        this.showMarker(matchedCand.position, 'center', camera);
+        return {
+          position: snappedPos,
+          type: 'center',
+          objectId: matchedCand.objectId,
+          screenDistance: bestAxisGap,
+        };
+      }
     }
 
     // 兜底：网格吸附（对枢轴生效，同样遵守轴约束）

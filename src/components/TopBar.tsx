@@ -66,8 +66,23 @@ export function TopBar({ app }: Props) {
           >
             <Icon name="file" /> 新建
           </button>
-          <button className="plain-btn" onClick={() => fileRef.current?.click()} title="导入 JSON 模型">
+          <button
+            className="plain-btn"
+            onClick={() => fileRef.current?.click()}
+            title="导入：CAD JSON 文档，或 GLB / GLTF / STL / OBJ / STEP / IGES 模型"
+          >
             <Icon name="upload" /> 导入
+          </button>
+          <button
+            className="plain-btn"
+            onClick={() => {
+              if (app.doc.all().length === 0) return;
+              if (!window.confirm('清空画布会删除当前所有对象与约束。继续？')) return;
+              app.clearDocument();
+            }}
+            title="清空画布（可撤销）"
+          >
+            <Icon name="trash" /> 清空
           </button>
           <button className="plain-btn" onClick={() => app.downloadJson()} title="导出 JSON 模型">
             <Icon name="download" /> 导出
@@ -78,21 +93,30 @@ export function TopBar({ app }: Props) {
           <input
             ref={fileRef}
             type="file"
-            accept="application/json,.json"
+            accept=".json,.glb,.gltf,.stl,.obj,.step,.stp,.iges,.igs"
             hidden
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) {
+              e.target.value = '';
+              if (!file) return;
+              const ext = (file.name.split('.').pop() ?? '').toLowerCase();
+              if (ext === 'json') {
                 if (
                   app.doc.all().length > 0 &&
                   !window.confirm('导入 JSON 将替换当前场景，继续？')
                 ) {
-                  e.target.value = '';
                   return;
                 }
                 void app.importJsonFile(file);
+                return;
               }
-              e.target.value = '';
+              const modelExts = ['glb', 'gltf', 'stl', 'obj', 'step', 'stp', 'iges', 'igs'];
+              if (!modelExts.includes(ext)) {
+                app.setStatus(`不支持的文件类型：.${ext}`);
+                return;
+              }
+              // 模型文件按格式自动推断单位，导入为可编辑模型对象
+              void app.importModelFile(file, 'auto');
             }}
           />
         </div>
@@ -203,6 +227,26 @@ export function TopBar({ app }: Props) {
         <div className="tool-sep" />
 
         <div className="tool-group">
+          <span className="tool-group-label">草图</span>
+          <button
+            className={`chip-btn${state.tool === 'sketch' && state.sketchShape === 'rect' ? ' active' : ''}`}
+            title="矩形拉伸：在地面点击两个对角点，向上拉伸出长方体"
+            onClick={() => app.setSketchShape('rect')}
+          >
+            矩形
+          </button>
+          <button
+            className={`chip-btn${state.tool === 'sketch' && state.sketchShape === 'circle' ? ' active' : ''}`}
+            title="圆形拉伸：在地面点击圆心和半径点，向上拉伸出圆柱体"
+            onClick={() => app.setSketchShape('circle')}
+          >
+            圆形
+          </button>
+        </div>
+
+        <div className="tool-sep" />
+
+        <div className="tool-group">
           <span className="tool-group-label">编辑</span>
           <button
             className="tool-btn"
@@ -276,6 +320,13 @@ export function TopBar({ app }: Props) {
 
         <div className="tool-group">
           <span className="tool-group-label">对齐</span>
+          <button
+            className={`chip-btn${state.tool === 'faceAlign' ? ' active' : ''}`}
+            title="面对齐（类似 SolidWorks 配合）：依次点选移动物体的面和目标参考面，自动旋转并贴合"
+            onClick={() => app.setTool(state.tool === 'faceAlign' ? 'select' : 'faceAlign')}
+          >
+            面对齐
+          </button>
           <select
             className="mini-select"
             value=""
@@ -366,6 +417,13 @@ export function TopBar({ app }: Props) {
             title="开启 / 关闭吸附（网格、顶点、中点、边、面、中心）"
           >
             <Icon name="magnet" />
+          </button>
+          <button
+            className={`chip-btn${state.guidesEnabled ? ' active' : ''}`}
+            onClick={() => app.setGuidesEnabled(!state.guidesEnabled)}
+            title="拖动时显示附近物体的中心线，中心线对齐时高亮"
+          >
+            参考线
           </button>
           <select
             className="mini-select compact"

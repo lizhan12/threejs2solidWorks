@@ -62,6 +62,7 @@ export class GroupManager {
   ungroup(groupId: string): string[] {
     const group = this.doc.get(groupId);
     if (!group || group.type !== 'group') return [];
+    if (this.doc.isLockedInHierarchy(groupId)) return [];
     const parentId = group.parentId;
     const children = [...group.children];
     const removable: string[] = [];
@@ -84,6 +85,9 @@ export class GroupManager {
 
     this.doc.detach(groupId);
     delete this.doc.objects[groupId];
+    this.doc.data.constraints = this.doc.data.constraints.filter(
+      (c) => c.objectA !== groupId && c.objectB !== groupId,
+    );
     return removable;
   }
 
@@ -91,6 +95,7 @@ export class GroupManager {
   centerPivot(groupId: string): boolean {
     const group = this.doc.get(groupId);
     if (!group || group.type !== 'group') return false;
+    if (this.doc.isLockedInHierarchy(groupId)) return false;
     const children = this.doc.childrenOf(groupId);
     if (!children.length) return false;
     const box = this.objects.getSelectionWorldBox(children.map((c) => c.id));
@@ -102,8 +107,8 @@ export class GroupManager {
     const worldMatrices = children.map((child) => ({ id: child.id, matrix: this.doc.worldMatrix(child.id) }));
 
     const parentWorld = group.parentId ? this.doc.worldMatrix(group.parentId) : new THREE.Matrix4();
-    const local = center.applyMatrix4(parentWorld.clone().invert());
-    const delta = local.sub(new THREE.Vector3(...group.transform.position));
+    const local = center.clone().applyMatrix4(parentWorld.clone().invert());
+    const delta = local.clone().sub(new THREE.Vector3(...group.transform.position));
     if (delta.lengthSq() < 1e-9) return false;
     group.transform.position = [local.x, local.y, local.z];
 
@@ -141,7 +146,18 @@ export class GroupManager {
       return copy.id;
     };
 
-    for (const id of ids) {
+    const idSet = new Set(ids);
+    const topIds = ids.filter((id) => {
+      let parentId = this.doc.get(id)?.parentId ?? null;
+      let guard = 0;
+      while (parentId && guard++ < 1000) {
+        if (idSet.has(parentId)) return false;
+        parentId = this.doc.get(parentId)?.parentId ?? null;
+      }
+      return true;
+    });
+
+    for (const id of topIds) {
       const src = this.doc.get(id);
       if (!src) continue;
       const newId = cloneTree(id, src.parentId);

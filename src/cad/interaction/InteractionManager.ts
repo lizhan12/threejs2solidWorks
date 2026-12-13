@@ -20,6 +20,12 @@ export interface InteractionCallbacks {
   pickSubElement(raycaster: THREE.Raycaster, pointer: { x: number; y: number }): boolean;
   /** 测量工具取点；返回 true 表示点击已被测量消费 */
   onMeasureClick(raycaster: THREE.Raycaster, pointer: { x: number; y: number }): boolean;
+  /** 草图取点；返回 true 表示点击已被草图消费 */
+  onSketchClick(raycaster: THREE.Raycaster, pointer: { x: number; y: number }): boolean;
+  /** 草图悬停预览 */
+  onSketchMove(raycaster: THREE.Raycaster, pointer: { x: number; y: number }): void;
+  /** 面对齐取面；返回 true 表示点击已被面对齐消费 */
+  onFaceAlignClick(raycaster: THREE.Raycaster): boolean;
 }
 
 /**
@@ -107,6 +113,8 @@ export class InteractionManager {
     if (this.callbacks.isTransformGizmoActive()) return;
     if (this.callbacks.pickSubElement(this.raycaster, { x: px, y: py })) return;
     if (this.callbacks.onMeasureClick(this.raycaster, { x: px, y: py })) return;
+    if (this.callbacks.onSketchClick(this.raycaster, { x: px, y: py })) return;
+    if (this.callbacks.onFaceAlignClick(this.raycaster)) return;
 
     const hitId = this.pickObjectId();
     if (hitId) {
@@ -134,6 +142,12 @@ export class InteractionManager {
         this.rightMoved = true;
       }
     }
+
+    this.raycaster.setFromCamera(
+      new THREE.Vector2((this.pointerPx.x / rect.width) * 2 - 1, -(this.pointerPx.y / rect.height) * 2 + 1),
+      this.camera(),
+    );
+    this.callbacks.onSketchMove(this.raycaster, { x: this.pointerPx.x, y: this.pointerPx.y });
 
     if (this.callbacks.isResizing()) {
       this.callbacks.onResizeMove(ev);

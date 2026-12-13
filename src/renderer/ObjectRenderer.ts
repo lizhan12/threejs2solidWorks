@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CADDocument } from '../cad/model/CADDocument';
 import { CADObject, SolidType } from '../cad/model/types';
 import { GeometryFactory } from '../cad/geometry/GeometryFactory';
+import { disposeBVH, ensureBVH, installBVH } from './bvh';
 
 interface NodeRecord {
   node: THREE.Object3D;
@@ -30,6 +31,7 @@ export class ObjectRenderer {
   private groupHelpers: THREE.BoxHelper[] = [];
 
   constructor(scene: THREE.Scene) {
+    installBVH();
     this.root = new THREE.Group();
     this.root.name = 'CADRoot';
     scene.add(this.root);
@@ -79,7 +81,7 @@ export class ObjectRenderer {
     }
     const selectedGroups = [...this.selected].filter((id) => {
       const rec = this.records.get(id);
-      return !!rec && !rec.isSolid;
+      return !!rec && !rec.isSolid && rec.node.visible && doc.isVisibleInHierarchy(id);
     });
     if (selectedGroups.length !== this.groupHelpers.length) {
       this.rebuildGroupHelpers();
@@ -111,6 +113,7 @@ export class ObjectRenderer {
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
+    ensureBVH(geometry);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = obj.name;
     mesh.userData.cadId = obj.id;
@@ -143,8 +146,10 @@ export class ObjectRenderer {
     const key = GeometryFactory.geometryKey(obj.geometry);
     if (rec.geoKey === key) return;
     const mesh = rec.node as THREE.Mesh;
+    disposeBVH(mesh.geometry);
     mesh.geometry.dispose();
     const geo = GeometryFactory.create(obj.geometry);
+    ensureBVH(geo);
     mesh.geometry = geo;
 
     const oldEdges = mesh.children.find((c) => c.userData.isEdgeOverlay);
@@ -304,6 +309,7 @@ export class ObjectRenderer {
     rec.node.traverse((child) => {
       if (child.userData.sharedModel) return;
       if (child instanceof THREE.Mesh) {
+        disposeBVH(child.geometry);
         child.geometry.dispose();
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         mats.forEach((m) => m.dispose());

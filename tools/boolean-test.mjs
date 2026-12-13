@@ -27,7 +27,7 @@ const volumeFn = () => {
     vol += (ax*(by*cz-bz*cy) - ay*(bx*cz-bz*cx) + az*(bx*cy-by*cx)) / 6;
   }
   const b = app.objectRenderer.getWorldBox(meshObj.id);
-  return { name: meshObj.name, id: meshObj.id, triangles: tri, volume: Math.abs(vol), bbox: [b.min.toArray(), b.max.toArray()], params: meshObj.geometry.parameters };
+  return { name: meshObj.name, id: meshObj.id, triangles: tri, volume: Math.abs(vol), bbox: [b.min.toArray(), b.max.toArray()], bboxCenter: b.getCenter(new (app.sceneManager.controls.target.constructor)()).toArray(), transform: meshObj.transform.position, params: meshObj.geometry.parameters };
 };
 
 const run = async (op) => page.evaluate((op) => {
@@ -101,6 +101,15 @@ results.persistence = await page.evaluate(() => {
   return { count: app.doc.all().length, mesh: mesh ? { name: mesh.name, triangles: mesh.geometry.parameters.triangles, pointCount: mesh.geometry.mesh.positions.length/3 } : null,
     rendered: mesh ? !!app.objectRenderer.nodeFor(mesh.id) : false };
 });
+
+// 布尔结果枢轴必须位于世界包围盒中心
+const pivots = ['union', 'subtract', 'intersect']
+  .map((op) => results[op]?.mesh)
+  .filter(Boolean);
+results.pivotAtCenter = pivots.every((m) =>
+  m.transform.every((v, i) => Math.abs(v - m.bboxCenter[i]) < 1e-6),
+);
+if (!results.pivotAtCenter) errors.push('boolean pivot is not at bbox center');
 
 results.errors = errors;
 console.log(JSON.stringify(results, null, 2));

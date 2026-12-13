@@ -82,17 +82,22 @@ export class ResizeGizmo {
     this.refreshVisibility();
   }
 
+  private canShow(obj: import('../model/types').CADObject | undefined): boolean {
+    if (!this.enabled || !obj) return false;
+    if (obj.type === 'group' || obj.type === 'mesh') return false;
+    if (!this.doc.isVisibleInHierarchy(obj.id) || this.doc.isLockedInHierarchy(obj.id)) return false;
+    return true;
+  }
+
   private refreshVisibility(): void {
     const obj = this.doc.get(this.currentId);
-    const ok = !!this.enabled && !!obj && obj.type !== 'group' && !obj.properties.locked;
-    this.root.visible = ok;
-    if (!ok) return;
+    this.root.visible = this.canShow(obj);
   }
 
   /** 每帧调用：跟随对象世界矩阵并维持屏幕恒定大小 */
   update(camera: THREE.Camera): void {
     const obj = this.doc.get(this.currentId);
-    if (!this.enabled || !obj || obj.type === 'group') {
+    if (!this.canShow(obj) || !obj) {
       this.root.visible = false;
       return;
     }
@@ -104,9 +109,15 @@ export class ResizeGizmo {
     this.root.visible = true;
     node.updateWorldMatrix(true, true);
 
-    const center = new THREE.Vector3().setFromMatrixPosition(node.matrixWorld);
+    const center = new THREE.Vector3();
     const quat = new THREE.Quaternion();
-    node.matrixWorld.decompose(new THREE.Vector3(), quat, new THREE.Vector3());
+    const worldScale = new THREE.Vector3();
+    node.matrixWorld.decompose(center, quat, worldScale);
+    const absScale: [number, number, number] = [
+      Math.abs(worldScale.x),
+      Math.abs(worldScale.y),
+      Math.abs(worldScale.z),
+    ];
     const dims = GeometryFactory.extents(obj);
     const dist = camera.position.distanceTo(center);
     const handleScale = Math.max(1.7, dist * 0.0115);
@@ -116,7 +127,7 @@ export class ResizeGizmo {
       for (const dir of [-1, 1] as const) {
         const handle = this.handles[index++];
         const localOffset = new THREE.Vector3();
-        localOffset.setComponent(axis, (dims[axis] / 2) * obj.transform.scale[axis] * dir);
+        localOffset.setComponent(axis, (dims[axis] / 2) * absScale[axis] * dir);
         const world = localOffset.clone().applyQuaternion(quat).add(center);
         handle.position.copy(world);
         handle.quaternion.copy(quat);
@@ -136,9 +147,9 @@ export class ResizeGizmo {
       labelDefs.push({ axis: 1, text: `H ${fmt(obj.geometry?.parameters.height)}` });
       labelDefs.push({ axis: 2, text: `⌀${fmt((obj.geometry?.parameters.radius ?? 0) * 2)}` });
     } else if (obj.type === 'model' && obj.model) {
-      labelDefs.push({ axis: 0, text: `W ${fmt(obj.model.sourceSize[0] * obj.transform.scale[0])}` });
-      labelDefs.push({ axis: 1, text: `H ${fmt(obj.model.sourceSize[1] * obj.transform.scale[1])}` });
-      labelDefs.push({ axis: 2, text: `D ${fmt(obj.model.sourceSize[2] * obj.transform.scale[2])}` });
+      labelDefs.push({ axis: 0, text: `W ${fmt(obj.model.sourceSize[0] * absScale[0])}` });
+      labelDefs.push({ axis: 1, text: `H ${fmt(obj.model.sourceSize[1] * absScale[1])}` });
+      labelDefs.push({ axis: 2, text: `D ${fmt(obj.model.sourceSize[2] * absScale[2])}` });
     } else {
       labelDefs.push({ axis: 0, text: `⌀${fmt((obj.geometry?.parameters.radius ?? 0) * 2)}` });
     }
@@ -156,7 +167,7 @@ export class ResizeGizmo {
       label.visible = true;
       el.textContent = `${def.text} mm`;
       const off = new THREE.Vector3();
-      off.setComponent(def.axis, (dims[def.axis] / 2) * obj.transform.scale[def.axis] + handleScale * 1.2);
+      off.setComponent(def.axis, (dims[def.axis] / 2) * absScale[def.axis] + handleScale * 1.2);
       label.position.copy(center).add(off.applyQuaternion(quat));
     }
   }
@@ -169,14 +180,15 @@ export class ResizeGizmo {
     const mesh = hits[0].object as THREE.Mesh;
     const meta = mesh.userData.resizeHandle as { axis: 0 | 1 | 2; dir: 1 | -1 } | undefined;
     const obj = this.doc.get(this.currentId);
-    if (!meta || !obj) return null;
+    if (!meta || !obj || !this.canShow(obj)) return null;
 
     const node = this.objects.nodeFor(obj.id);
     if (!node) return null;
     node.updateWorldMatrix(true, true);
-    const center = new THREE.Vector3().setFromMatrixPosition(node.matrixWorld);
+    const center = new THREE.Vector3();
     const quat = new THREE.Quaternion();
-    node.matrixWorld.decompose(new THREE.Vector3(), quat, new THREE.Vector3());
+    const worldScale = new THREE.Vector3();
+    node.matrixWorld.decompose(center, quat, worldScale);
     const axisWorld = new THREE.Vector3().setComponent(meta.axis, 1).applyQuaternion(quat).normalize();
     const dims = GeometryFactory.extents(obj);
 
@@ -184,7 +196,7 @@ export class ResizeGizmo {
       objectId: obj.id,
       axis: meta.axis,
       dir: meta.dir,
-      size: dims[meta.axis] * obj.transform.scale[meta.axis],
+      size: dims[meta.axis] * Math.abs(worldScale.getComponent(meta.axis)),
       center,
       axisWorld,
     };

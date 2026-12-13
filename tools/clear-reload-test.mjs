@@ -1,0 +1,18 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+const errors=[]; page.on('pageerror', e=>errors.push(e.message));
+page.on('dialog', d=>d.accept());
+await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.waitForFunction(() => !!window.__cad);
+await page.waitForFunction(() => { const a=window.__cad; const m=a.doc.all().find(o=>o.type==='model'); const n=m?a.objectRenderer.nodeFor(m.id):null; return !!m&&!!n&&n.children.length>0; }, null, {timeout:30000});
+await page.waitForTimeout(800);
+await page.locator('.topbar .plain-btn', { hasText: '清空' }).click();
+await page.waitForTimeout(1200);
+const afterClear = await page.evaluate(() => ({ count: window.__cad.doc.all().length, seeded: window.__cad.doc.data.modelSeedDone }));
+await page.reload({ waitUntil: 'networkidle' });
+await page.waitForFunction(() => !!window.__cad);
+await page.waitForTimeout(2000);
+const afterReload = await page.evaluate(() => ({ count: window.__cad.doc.all().length, seeded: window.__cad.doc.data.modelSeedDone, status: window.__cad.getSnapshot().status }));
+console.log(JSON.stringify({ afterClear, afterReload, errors }, null, 2));
+await browser.close();

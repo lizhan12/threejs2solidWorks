@@ -1,0 +1,22 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+const errors=[]; page.on('pageerror', e=>errors.push(e.message));
+await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.waitForFunction(() => !!window.__cad);
+await page.waitForFunction(() => { const a=window.__cad; const m=a.doc.all().find(o=>o.type==='model'); const n=m?a.objectRenderer.nodeFor(m.id):null; return !!m&&!!n&&n.children.length>0; }, null, {timeout:30000});
+const timings = await page.evaluate(async () => {
+  const app=window.__cad; const lib=app.modelLibrary;
+  const m=app.doc.all().find(o=>o.type==='model');
+  const src=await lib.load(m.model.sourceId);
+  const meshes=[]; src.template.traverse(o=>{if(o.isMesh)meshes.push(o);});
+  const t0=performance.now();
+  const results=await Promise.all(meshes.map(g=>lib.simplifyClient.simplify(g.geometry,0.25).catch(()=>null)));
+  const t1=performance.now();
+  const changed=results.filter(Boolean).length;
+  const before=meshes.reduce((s,mesh)=>s+(mesh.geometry.index?mesh.geometry.index.count:mesh.geometry.attributes.position.count)/3,0);
+  const after=results.reduce((s,g,i)=>s+(g?(g.index?g.index.count:g.attributes.position.count)/3:(meshes[i].geometry.index?meshes[i].geometry.index.count:meshes[i].geometry.attributes.position.count)/3),0);
+  return { ms:+(t1-t0).toFixed(1), meshes:meshes.length, changed, before, after, ratio:+(after/before).toFixed(3) };
+});
+console.log(JSON.stringify({ timings, errors }, null, 2));
+await browser.close();

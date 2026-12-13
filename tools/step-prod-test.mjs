@@ -1,0 +1,23 @@
+import { chromium } from 'playwright-core';
+import path from 'node:path';
+const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+const errors = [];
+const wasm = [];
+page.on('pageerror', e => errors.push(e.message));
+page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
+page.on('response', r => { if (r.url().includes('.wasm')) wasm.push({status:r.status(),url:r.url()}); });
+await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
+await page.waitForSelector('.model-import-row input[type=file]', { state: 'attached', timeout: 30000 });
+await page.locator('.model-import-row input[type=file]').setInputFiles(path.resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp'));
+await page.waitForFunction(() => [...document.querySelectorAll('.tree-row')].some(e => e.textContent.includes('Cube 10x10')), null, { timeout: 60000 });
+await page.waitForTimeout(3000);
+const rows = await page.locator('.tree-row').allTextContents();
+const sourceRows = await page.locator('.model-source-row').allTextContents();
+// 选中 STEP 模型并读取属性面板尺寸
+await page.locator('.tree-row', { hasText: 'Cube 10x10' }).first().click();
+await page.waitForTimeout(400);
+const sizeValues = await page.locator('.param-row', { hasText: '宽 W' }).locator('input').inputValue().catch(() => null);
+await page.screenshot({ path: 'tools/shot-step-prod.png' });
+console.log(JSON.stringify({ rows, sourceRows, sizeValues, wasm, errors }, null, 2));
+await browser.close();

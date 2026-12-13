@@ -13,6 +13,8 @@ const TOOL_LABEL: Record<string, string> = {
   scale: '比例',
   resize: '尺寸',
   measure: '测量',
+  sketch: '草图',
+  faceAlign: '面对齐',
 };
 
 export function StatusBar({ app }: Props) {

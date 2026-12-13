@@ -20,9 +20,32 @@ export class MeasureOverlay {
     this.root.add(this.label);
   }
 
-  show(points: THREE.Vector3[], radius: number, labelText?: string): void {
+  show(
+    points: THREE.Vector3[],
+    radius: number,
+    labelText?: string,
+    guides: Array<{ a: THREE.Vector3; b: THREE.Vector3; color: number }> = [],
+  ): void {
     this.clearContent();
     this.root.visible = true;
+
+    for (const guide of guides) {
+      const geometry = new THREE.BufferGeometry().setFromPoints([guide.a, guide.b]);
+      const material = new THREE.LineDashedMaterial({
+        color: guide.color,
+        dashSize: 10,
+        gapSize: 7,
+        transparent: true,
+        opacity: 0.8,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const line = new THREE.Line(geometry, material);
+      line.computeLineDistances();
+      line.renderOrder = 996;
+      line.raycast = () => undefined;
+      this.root.add(line);
+    }
 
     for (const p of points) {
       const geometry = new THREE.SphereGeometry(radius, 16, 12);

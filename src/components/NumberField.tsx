@@ -42,7 +42,12 @@ export function NumberField({
   }, [value, precision]);
 
   const commit = () => {
-    const parsed = Number(text.trim());
+    const raw = text.trim();
+    if (!raw) {
+      setText(format(value, precision));
+      return;
+    }
+    const parsed = Number(raw);
     if (!Number.isFinite(parsed)) {
       setText(format(value, precision));
       return;
@@ -50,8 +55,9 @@ export function NumberField({
     let v = parsed;
     if (min !== undefined) v = Math.max(min, v);
     if (max !== undefined) v = Math.min(max, v);
+    // 先恢复为当前受控值；若 onCommit 接受修改，useEffect 会同步为最新值；若被拒绝或钳位回原值，不会残留错误文本
+    setText(format(value, precision));
     if (v !== value) onCommit(v);
-    setText(format(v, precision));
   };
 
   return (

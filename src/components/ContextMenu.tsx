@@ -63,12 +63,7 @@ export function ContextMenu({ app }: { app: CADApp }) {
             <div className="context-sep" />
             <button
               className="danger"
-              onClick={() =>
-                run(() => {
-                  app.select([obj.id]);
-                  app.deleteSelection();
-                })
-              }
+              onClick={() => run(() => app.deleteSelection())}
             >
               删除 <span>Del</span>
             </button>

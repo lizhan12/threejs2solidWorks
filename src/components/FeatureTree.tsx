@@ -94,14 +94,14 @@ function ModelLibrarySection({
     error: string | null;
   }>;
 }) {
-  const [unitScale, setUnitScale] = useState('1');
+  const [unitScale, setUnitScale] = useState('auto');
   const fileRef = useRef<HTMLInputElement>(null);
 
   return (
     <div className="model-library">
       <div className="model-library-header">
         <span>模型库</span>
-        <span>GLB / STL / OBJ</span>
+        <span>GLB / STL / OBJ / STEP / IGES</span>
       </div>
 
       <div className="model-import-row">
@@ -111,6 +111,7 @@ function ModelLibrarySection({
           title="1 个模型单位对应多少 mm"
           onChange={(e) => setUnitScale(e.target.value)}
         >
+          <option value="auto">自动（GLB 按米，STL/OBJ 按毫米）</option>
           <option value="1">1 mm / 单位</option>
           <option value="10">10 mm / 单位</option>
           <option value="100">100 mm / 单位</option>
@@ -122,17 +123,22 @@ function ModelLibrarySection({
         <input
           ref={fileRef}
           type="file"
-          accept=".glb,.gltf,.stl,.obj"
+          accept=".glb,.gltf,.stl,.obj,.step,.stp,.iges,.igs"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) void app.importModelFile(file, Number(unitScale));
+            if (file) {
+              void app.importModelFile(
+                file,
+                unitScale === 'auto' ? 'auto' : Number(unitScale),
+              );
+            }
             e.target.value = '';
           }}
         />
       </div>
       <p className="model-library-hint">
-        米制 GLB 选 1000；STL / OBJ 常见为毫米选 1。源文件保存在浏览器 IndexedDB，刷新后自动恢复。
+        默认按格式自动推断单位；导入后会选中并聚焦到新模型。源文件保存在浏览器 IndexedDB，刷新后自动恢复。
       </p>
       {sources.map((source) => (
         <div className="model-source-row" key={source.id}>
@@ -217,6 +223,11 @@ function TreeNode({ app, obj, depth, selection, collapsed, onToggle }: NodeProps
           <Icon name={typeIcon(obj.type)} size={14} />
         </span>
         <span className="tree-name">{obj.name}</span>
+        {obj.type === 'model' && obj.model?.simplifyRatio !== undefined && (
+          <span className="tree-count" title="显示简化比例">
+            {Math.round(obj.model.simplifyRatio * 100)}%
+          </span>
+        )}
         {isGroup && <span className="tree-count">{obj.children.length}</span>}
         <span className="tree-actions">
           <button

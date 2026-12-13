@@ -61,10 +61,20 @@ export function extractFace(
     for (let i = group.start; i + 2 < end; i += 3) triangles.push(i / 3);
   } else {
     const target = localNormal.clone().normalize();
+    // 使用被点击三角形所在平面的偏移，确保只选中同一共面区域，不误选不同高度的平行面
+    readTriangle(position, index, faceIndex, _a, _b, _c);
+    const seedCross = _n.subVectors(_b, _a).cross(_m.subVectors(_c, _a));
+    if (seedCross.lengthSq() >= 1e-12) target.copy(seedCross).normalize();
+    const planeD = _a.dot(target);
+    const planeTol = 1e-2;
     for (let t = 0; t < triangleCount; t++) {
       readTriangle(position, index, t, _a, _b, _c);
-      _n.subVectors(_b, _a).cross(_m.subVectors(_c, _a)).normalize();
-      if (_n.dot(target) > 0.9995) triangles.push(t);
+      _n.subVectors(_b, _a).cross(_m.subVectors(_c, _a));
+      if (_n.lengthSq() < 1e-12) continue;
+      _n.normalize();
+      if (_n.dot(target) > 0.9995 && Math.abs(_a.dot(target) - planeD) <= planeTol) {
+        triangles.push(t);
+      }
     }
     if (!triangles.length) triangles = [faceIndex];
   }
@@ -73,6 +83,7 @@ export function extractFace(
   let area = 0;
   const worldNormal = new THREE.Vector3();
   const localNormalOut = localNormal.clone().normalize();
+  const normalMatrix = new THREE.Matrix3().getNormalMatrix(worldMatrix);
   let normalFound = false;
 
   for (const t of triangles) {
@@ -86,10 +97,16 @@ export function extractFace(
     area += _tri.getArea();
 
     if (!normalFound) {
-      _n.subVectors(_b, _a).cross(_m.subVectors(_c, _a)).normalize();
-      worldNormal.copy(_n).transformDirection(worldMatrix).normalize();
-      normalFound = true;
+      _n.subVectors(_b, _a).cross(_m.subVectors(_c, _a));
+      if (_n.lengthSq() >= 1e-12) {
+        _n.normalize();
+        worldNormal.copy(_n).applyMatrix3(normalMatrix).normalize();
+        normalFound = true;
+      }
     }
+  }
+  if (!normalFound) {
+    worldNormal.copy(localNormalOut).applyMatrix3(normalMatrix).normalize();
   }
 
   if (!positions.length) return null;
