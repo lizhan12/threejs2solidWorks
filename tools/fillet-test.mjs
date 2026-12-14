@@ -4,12 +4,12 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(600);
 const res = await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all().find(o=>o.name==='Box001');
   app.select([box.id]);
   app.setGeometryParam(box.id, 'fillet', 8);
@@ -35,7 +35,7 @@ const res = await page.evaluate(() => {
 // 截图：恢复后设置一个可见圆角
 await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all().find(o=>o.name==='Box001');
   app.select([box.id]);
   app.setGeometryParam(box.id, 'fillet', 10);

@@ -4,19 +4,19 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(700);
 
 const results = {};
 const ev = (fn, arg) => page.evaluate(fn, arg);
-await ev(() => window.__cad.newDocument());
+await ev(() => window.__cad.loadDemoScene());
 await page.waitForTimeout(200);
 
 // ---------- 多选整体移动（代理枢轴） ----------
 await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const solids = app.doc.all();
   app.select([solids[0].id, solids[1].id]);
   app.setTool('translate');
@@ -69,7 +69,7 @@ results.multiUndo = await ev((before) => before.map(b => {
 // ---------- 旋转（TC 圆环） ----------
 await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all()[0];
   app.select([box.id]);
   app.setTool('rotate');
@@ -116,7 +116,7 @@ await page.waitForTimeout(200);
 // ---------- 属性面板精确输入 ----------
 await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all()[0];
   app.select([box.id]);
 });
@@ -134,7 +134,7 @@ results.propertyInput = await ev(() => {
 // ---------- 对齐 / 分布 ----------
 results.align = await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const ids = app.doc.all().map(o => o.id);
   app.setWorldPosition(ids[1], 0, 260);
   app.setWorldPosition(ids[2], 0, 520);
@@ -145,7 +145,7 @@ results.align = await ev(() => {
 });
 results.distribute = await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const obj = app.doc.all();
   app.setWorldPosition(obj[0].id, 0, 0);
   app.setWorldPosition(obj[1].id, 0, 260);
@@ -164,7 +164,7 @@ results.distribute = await ev(() => {
 // ---------- 复制 / 删除 ----------
 results.copyDelete = await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all()[0];
   app.select([box.id]);
   app.duplicateSelection();
@@ -176,7 +176,7 @@ results.copyDelete = await ev(() => {
 // ---------- 锁定 / 隐藏 ----------
 await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   app.select([]);
   const box = app.doc.all().find(o => o.name === 'Box001');
   app.toggleLock(box.id);
@@ -195,7 +195,7 @@ await page.waitForTimeout(250);
 results.lockedSelect = await ev(() => window.__cad.getSnapshot().selection);
 
 // ---------- 视图 / 投影 ----------
-await ev(() => { const app = window.__cad; app.newDocument(); app.setView('top'); app.toggleProjection(); });
+await ev(() => { const app = window.__cad; app.loadDemoScene(); app.setView('top'); app.toggleProjection(); });
 await page.waitForTimeout(300);
 results.view = await ev(() => {
   const app = window.__cad;
@@ -206,7 +206,7 @@ await page.screenshot({ path: 'tools/shot-top-ortho.png' });
 // ---------- 持久化（刷新恢复） ----------
 await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   app.setTool('translate');
   const box = app.doc.all().find(o => o.name === 'Box001');
   app.setWorldPosition(box.id, 0, 123);

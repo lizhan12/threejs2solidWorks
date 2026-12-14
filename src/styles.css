@@ -812,6 +812,55 @@ select optgroup {
   font-size: 9.5px;
 }
 
+.model-source {
+  padding: 2px 0 6px;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
+  margin-bottom: 4px;
+}
+
+.model-source-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 24px;
+  margin-top: 2px;
+}
+
+.model-source-option {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.model-source-option .mini-select {
+  height: 22px;
+  font-size: 10px;
+}
+
+.model-source-delete {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.model-source-delete:hover {
+  color: #e88a84;
+  border-color: rgba(229, 100, 92, 0.4);
+}
+
+.model-source-delete.confirm {
+  color: #fff;
+  background: rgba(229, 100, 92, 0.55);
+  border-color: rgba(229, 100, 92, 0.8);
+}
+
 .model-library-hint {
   margin: 6px 0 0;
   color: var(--text-faint);

@@ -4,14 +4,14 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(700);
 
 async function hoverAxis(dir = 'X') {
   const data = await page.evaluate((dir) => {
     const app = window.__cad;
-    app.newDocument();
+    app.loadDemoScene();
     const box = app.doc.all()[0];
     app.select([box.id]);
     app.setTool('translate');
@@ -51,7 +51,7 @@ await page.waitForTimeout(200);
 // 精确旋转 90°
 await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all()[0];
   app.select([box.id]);
   app.setTool('rotate');
@@ -89,7 +89,7 @@ if (ring) {
 // 精确尺寸 150mm
 await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all()[0];
   app.select([box.id]);
   app.setTool('resize');

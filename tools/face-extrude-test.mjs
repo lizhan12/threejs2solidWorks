@@ -4,7 +4,7 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(700);
 const results = {};
@@ -27,7 +27,7 @@ async function clickLocalFace(name, local) {
   return { ...pt, info: await page.evaluate(() => window.__cad.getSnapshot().elementInfo) };
 }
 
-await page.evaluate(() => window.__cad.newDocument());
+await page.evaluate(() => window.__cad.loadDemoScene());
 await page.waitForTimeout(300);
 let f = await clickLocalFace('Box001', [50,0,0]);
 results.face = f.info;

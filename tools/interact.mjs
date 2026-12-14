@@ -12,7 +12,7 @@ page.on('console', (m) => {
   if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text());
 });
 
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(700);
 

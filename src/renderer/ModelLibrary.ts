@@ -5,6 +5,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import occtimportjs, { OcctImportResult } from 'occt-import-js';
 import occtWasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url';
 import modelUrl from '../objects/nxtr.glb?url';
+import reflowOvenUrl from '../objects/reflow-oven.glb?url';
 import { MeshSimplifyClient } from './MeshSimplifyClient';
 
 export type ModelFormat = 'glb' | 'gltf' | 'stl' | 'obj' | 'step' | 'iges';
@@ -17,9 +18,15 @@ export interface ModelSourceDef {
   unitScale: number;
   /** 已知源尺寸（mm），用于对象在视觉载入前就能创建/显示尺寸 */
   sizeHint?: [number, number, number];
+  /** 源文件原始尺寸（文件单位），用于切换单位时保持几何不变、只改尺寸 */
+  rawSize?: [number, number, number];
+  /** 新实例的默认显示精度（1 = 原始） */
+  defaultSimplify?: number;
   format: ModelFormat;
   runtime?: boolean;
   fileName?: string;
+  /** 文件内容哈希，用于去重 */
+  hash?: string;
 }
 
 export interface LoadedModelSource {
@@ -38,6 +45,14 @@ export const BUILTIN_MODEL_SOURCES: ModelSourceDef[] = [
     url: modelUrl,
     unitScale: 100,
     sizeHint: [459.10841488838196, 154.70000509172678, 247.80000042915344],
+    format: 'glb',
+  },
+  {
+    id: 'reflow-oven',
+    name: '回流焊炉',
+    url: reflowOvenUrl,
+    unitScale: 100,
+    sizeHint: [3708, 1460, 1245],
     format: 'glb',
   },
 ];
@@ -81,6 +96,16 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+async function putStoredDef(def: ModelSourceDef): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(DEF_STORE, 'readwrite');
+    tx.objectStore(DEF_STORE).put(def, def.id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 async function putStoredSource(def: ModelSourceDef, data: ArrayBuffer): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
@@ -90,6 +115,26 @@ async function putStoredSource(def: ModelSourceDef, data: ArrayBuffer): Promise<
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+async function deleteStoredSource(id: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([DEF_STORE, DATA_STORE], 'readwrite');
+    tx.objectStore(DEF_STORE).delete(id);
+    tx.objectStore(DATA_STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function hashBuffer(buffer: ArrayBuffer): Promise<string> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', buffer.slice(0));
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return '';
+  }
 }
 
 async function getAllStoredDefs(): Promise<ModelSourceDef[]> {
@@ -204,6 +249,17 @@ export class ModelLibrary {
       throw new Error('仅支持 GLB / GLTF / STL / OBJ / STEP / IGES 文件');
     }
     const buffer = await file.arrayBuffer();
+    const hash = await hashBuffer(buffer);
+
+    // 同一份文件只保留一个源，避免重复导入累积一堆同名条目
+    if (hash) {
+      for (const existing of this.sources.values()) {
+        if (existing.runtime && existing.hash === hash) {
+          return existing;
+        }
+      }
+    }
+
     const effectiveScale = ModelLibrary.resolveUnitScale(format, unitScale);
     const id = `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const name = file.name.replace(/\.[^.]+$/, '') || 'Model';
@@ -214,15 +270,103 @@ export class ModelLibrary {
       format,
       runtime: true,
       fileName: file.name,
+      hash: hash || undefined,
     };
 
     const object = await this.parseData(format, buffer);
     const prepared = this.prepareTemplate(def, object);
     def.sizeHint = [prepared.size.x, prepared.size.y, prepared.size.z];
+    def.rawSize = [
+      prepared.size.x / def.unitScale,
+      prepared.size.y / def.unitScale,
+      prepared.size.z / def.unitScale,
+    ];
     this.sources.set(id, def);
     this.cache.set(id, Promise.resolve(prepared));
     await putStoredSource(def, buffer);
     return def;
+  }
+
+  /** 修改模型源的单位比例；调用方负责更新引用它的实例尺寸 */
+  async updateSourceUnit(id: string, unitScale: number): Promise<ModelSourceDef | null> {
+    const def = this.sources.get(id);
+    if (!def || !(unitScale > 0)) return null;
+    if (!def.rawSize) {
+      const mmSize = def.sizeHint ?? [100, 100, 100];
+      def.rawSize = [
+        mmSize[0] / def.unitScale,
+        mmSize[1] / def.unitScale,
+        mmSize[2] / def.unitScale,
+      ];
+    }
+    def.unitScale = unitScale;
+    def.sizeHint = [
+      def.rawSize[0] * unitScale,
+      def.rawSize[1] * unitScale,
+      def.rawSize[2] * unitScale,
+    ];
+    this.invalidate(id);
+    if (def.runtime) {
+      try {
+        await putStoredDef(def);
+      } catch {
+        /* 持久化失败不影响当前会话 */
+      }
+    }
+    return def;
+  }
+
+  /** 设置该源新建实例的默认显示精度，并持久化 */
+  async setSourceDefaultSimplify(id: string, ratio: number | undefined): Promise<void> {
+    const def = this.sources.get(id);
+    if (!def) return;
+    if (ratio === undefined || ratio >= 0.995) delete def.defaultSimplify;
+    else def.defaultSimplify = Math.max(0.05, Math.min(0.95, ratio));
+    this.clearSimplified(id);
+    if (def.runtime) {
+      try {
+        await putStoredDef(def);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** 删除运行时模型源（内置源不可删） */
+  async removeSource(id: string): Promise<boolean> {
+    const def = this.sources.get(id);
+    if (!def || !def.runtime) return false;
+    this.sources.delete(id);
+    this.invalidate(id);
+    try {
+      await deleteStoredSource(id);
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+
+  /** 源尺寸（mm） */
+  getSourceSize(def: ModelSourceDef): [number, number, number] {
+    if (def.rawSize) {
+      return [
+        def.rawSize[0] * def.unitScale,
+        def.rawSize[1] * def.unitScale,
+        def.rawSize[2] * def.unitScale,
+      ];
+    }
+    return def.sizeHint ?? [100, 100, 100];
+  }
+
+  private invalidate(id: string): void {
+    this.cache.delete(id);
+    this.clearSimplified(id);
+  }
+
+  private clearSimplified(id: string): void {
+    for (const key of [...this.simplifiedTemplates.keys()]) {
+      if (key.startsWith(`${id}@`)) this.simplifiedTemplates.delete(key);
+    }
   }
 
   private async loadSource(def: ModelSourceDef): Promise<LoadedModelSource> {

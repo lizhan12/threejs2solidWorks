@@ -5,7 +5,7 @@ const errors=[]; const workers=[];
 page.on('pageerror', e=>errors.push(e.message));
 page.on('console', m=>{ if(m.type()==='error') errors.push(m.text()); });
 page.on('worker', w=>workers.push(w.url()));
-await page.goto('http://127.0.0.1:4173/?debug=1', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:4173/?debug=1&demo=1', { waitUntil: 'networkidle' });
 await page.waitForSelector('.tree-row', { timeout: 30000 });
 await page.waitForTimeout(3000);
 const before = await page.evaluate(() => {

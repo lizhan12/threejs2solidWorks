@@ -92,9 +92,14 @@ function ModelLibrarySection({
     unitScale: number;
     loading: boolean;
     error: string | null;
+    runtime: boolean;
+    instanceCount: number;
+    defaultSimplify: number | undefined;
+    sourceSize: [number, number, number];
   }>;
 }) {
   const [unitScale, setUnitScale] = useState('auto');
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   return (
@@ -108,7 +113,7 @@ function ModelLibrarySection({
         <select
           className="mini-select"
           value={unitScale}
-          title="1 个模型单位对应多少 mm"
+          title="导入时 1 个模型单位对应多少 mm"
           onChange={(e) => setUnitScale(e.target.value)}
         >
           <option value="auto">自动（GLB 按米，STL/OBJ 按毫米）</option>
@@ -138,32 +143,94 @@ function ModelLibrarySection({
         />
       </div>
       <p className="model-library-hint">
-        默认按格式自动推断单位；导入后会选中并聚焦到新模型。源文件保存在浏览器 IndexedDB，刷新后自动恢复。
+        同一文件重复导入会复用已有源。单位、精度可随时在下方修改；源文件保存在浏览器 IndexedDB。
       </p>
+
       {sources.map((source) => (
-        <div className="model-source-row" key={source.id}>
-          <span className="model-source-icon">
-            <Icon name="model" size={14} />
-          </span>
-          <span className="model-source-meta">
-            <strong>{source.name}</strong>
-            <small>
-              1 单位 = {source.unitScale} mm
-              {source.loading ? ' · 载入中…' : ''}
-            </small>
-          </span>
-          <button
-            className="small-btn"
-            disabled={source.loading}
-            title="向场景添加一个可编辑的模型实例"
-            onClick={() => {
-              void app.importModel(source.id);
-            }}
-          >
-            添加
-          </button>
+        <div className="model-source" key={source.id}>
+          <div className="model-source-row">
+            <span className="model-source-icon">
+              <Icon name="model" size={14} />
+            </span>
+            <span className="model-source-meta">
+              <strong>{source.name}</strong>
+              <small>
+                {source.sourceSize.map((v) => Math.round(v)).join(' × ')} mm
+                {source.instanceCount > 0 ? ` · ${source.instanceCount} 个实例` : ''}
+                {source.loading ? ' · 载入中…' : ''}
+              </small>
+            </span>
+            <button
+              className="small-btn"
+              disabled={source.loading}
+              title="向场景添加一个可编辑的模型实例"
+              onClick={() => {
+                void app.importModel(source.id);
+              }}
+            >
+              添加
+            </button>
+          </div>
+
+          <div className="model-source-options">
+            <label className="model-source-option">
+              <span>单位</span>
+              <select
+                className="mini-select compact"
+                value={source.unitScale}
+                title="源文件的单位比例；修改后所有实例按新单位换算尺寸"
+                onChange={(e) => {
+                  void app.setSourceUnitScale(source.id, Number(e.target.value));
+                }}
+              >
+                {[1, 10, 100, 1000].map((v) => (
+                  <option key={v} value={v}>
+                    1:{v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="model-source-option">
+              <span>精度</span>
+              <select
+                className="mini-select compact"
+                value={source.defaultSimplify === undefined ? '1' : String(source.defaultSimplify)}
+                title="显示简化比例；修改后同步到所有实例"
+                onChange={(e) => {
+                  void app.setSourceSimplify(source.id, Number(e.target.value));
+                }}
+              >
+                <option value="1">原始</option>
+                <option value="0.5">50%</option>
+                <option value="0.25">25%</option>
+                <option value="0.1">10%</option>
+              </select>
+            </label>
+            {source.runtime && (
+              <button
+                className={`model-source-delete${confirmDelete === source.id ? ' confirm' : ''}`}
+                title={
+                  source.instanceCount > 0
+                    ? `删除源会同时删除 ${source.instanceCount} 个实例（对象删除可撤销）`
+                    : '删除该模型源'
+                }
+                onClick={() => {
+                  if (confirmDelete !== source.id) {
+                    setConfirmDelete(source.id);
+                    window.setTimeout(() => setConfirmDelete((current) => (current === source.id ? null : current)), 3000);
+                    return;
+                  }
+                  setConfirmDelete(null);
+                  void app.removeModelSource(source.id);
+                }}
+              >
+                {confirmDelete === source.id ? '确认删除' : '删除'}
+              </button>
+            )}
+          </div>
         </div>
       ))}
+
       {sources.map((source) =>
         source.error ? (
           <div className="reference-error" key={`${source.id}-error`}>

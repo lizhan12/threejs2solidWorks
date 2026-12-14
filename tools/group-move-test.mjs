@@ -3,13 +3,13 @@ const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google
 const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(500);
 
 const setup = await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const ids = app.doc.all().slice(0,2).map(o=>o.id);
   const before = ids.map(id => ({ id, w: app.doc.worldPosition(id).toArray() }));
   app.select(ids); app.groupSelection(); app.setTool('translate');

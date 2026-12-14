@@ -75,11 +75,7 @@ export function TopBar({ app }: Props) {
           </button>
           <button
             className="plain-btn"
-            onClick={() => {
-              if (app.doc.all().length === 0) return;
-              if (!window.confirm('清空画布会删除当前所有对象与约束。继续？')) return;
-              app.clearDocument();
-            }}
+            onClick={() => app.clearDocument()}
             title="清空画布（可撤销）"
           >
             <Icon name="trash" /> 清空

@@ -7,7 +7,7 @@ const wasm = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
 page.on('response', r => { if (r.url().includes('.wasm')) wasm.push({status:r.status(),url:r.url()}); });
-await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:4173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForSelector('.model-import-row input[type=file]', { state: 'attached', timeout: 30000 });
 await page.locator('.model-import-row input[type=file]').setInputFiles(path.resolve('node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp'));
 await page.waitForFunction(() => [...document.querySelectorAll('.tree-row')].some(e => e.textContent.includes('Cube 10x10')), null, { timeout: 60000 });

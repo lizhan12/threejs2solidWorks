@@ -128,6 +128,10 @@ export interface EditorSnapshot {
     unitScale: number;
     loading: boolean;
     error: string | null;
+    runtime: boolean;
+    instanceCount: number;
+    defaultSimplify: number | undefined;
+    sourceSize: [number, number, number];
   }>;
   sketchShape: 'rect' | 'circle';
   sketchHeight: number;
@@ -235,6 +239,10 @@ export class CADApp {
   private resizeDrag: ResizeDrag | null = null;
   private saveTimer: number | null = null;
   private saveErrorShown = false;
+  /** ?demo=1 时首次启动载入演示场景；正常使用默认空画布 */
+  private readonly demoMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).has('demo');
   private pendingEmit: number | null = null;
   private disposed = false;
   private tcHelper: THREE.Object3D;
@@ -349,9 +357,16 @@ export class CADApp {
       this.setStatus('已恢复上次的文档');
       return;
     }
-    this.seedDemo();
+    if (this.demoMode) {
+      this.seedDemo();
+      this.refreshAll(true);
+      await this.ensureDefaultModel();
+      return;
+    }
+    // 默认空画布：不自动创建演示对象
     this.refreshAll(true);
-    await this.ensureDefaultModel();
+    this.updateGridCoverage();
+    this.setStatus('新文档（空画布）');
   }
 
   // ---------------------------------------------------------------- 模型库
@@ -424,6 +439,7 @@ export class CADApp {
         sourceId: def.id,
         sourceName: def.name,
         sourceSize: [size.x, size.y, size.z],
+        simplifyRatio: def.defaultSimplify,
       };
 
       let newId: string | null = null;
@@ -459,11 +475,101 @@ export class CADApp {
   }
 
   /** 导入本地 GLB / GLTF / STL / OBJ 文件：源文件写入 IndexedDB，文档只引用源 ID */
+  /** 修改模型源单位比例：几何不变，按新单位换算所有实例尺寸 */
+  async setSourceUnitScale(sourceId: string, unitScale: number): Promise<void> {
+    if (!(unitScale > 0)) return;
+    const def = await this.modelLibrary.updateSourceUnit(sourceId, unitScale);
+    if (!def) return;
+    const newSize = this.modelLibrary.getSourceSize(def);
+
+    this.commandManager.run('修改模型单位', () => {
+      for (const obj of this.doc.all()) {
+        if (obj.type !== 'model' || obj.model?.sourceId !== sourceId) continue;
+        const oldSize = obj.model.sourceSize;
+        const oldWorldHeight = oldSize[1] * obj.transform.scale[1];
+        const newWorldHeight = newSize[1] * obj.transform.scale[1];
+        obj.model.sourceSize = [...newSize] as [number, number, number];
+        // 保持底面高度不变，避免换单位后模型悬空或陷入地面
+        obj.transform.position = [
+          obj.transform.position[0],
+          obj.transform.position[1] + (newWorldHeight - oldWorldHeight) / 2,
+          obj.transform.position[2],
+        ];
+      }
+    });
+
+    // 源模板按新单位重建，实例需要重新挂载
+    for (const obj of this.doc.all()) {
+      if (obj.type === 'model' && obj.model?.sourceId === sourceId) {
+        this.resetModelInstance(obj.id);
+      }
+    }
+    this.modelSourceState.set(sourceId, { loading: true, error: null });
+    this.refreshAll();
+    this.setStatus(
+      `模型源 ${def.name} 单位改为 1:${unitScale} · ${newSize.map((v) => Math.round(v)).join(' × ')} mm`,
+    );
+  }
+
+  /** 设置模型源的默认简化精度，并同步已有的所有实例 */
+  async setSourceSimplify(sourceId: string, ratio: number): Promise<void> {
+    const normalized = ratio >= 0.995 ? undefined : ratio;
+    await this.modelLibrary.setSourceDefaultSimplify(sourceId, normalized);
+    const ids = this.doc
+      .all()
+      .filter((o) => o.type === 'model' && o.model?.sourceId === sourceId)
+      .map((o) => o.id);
+    if (ids.length) {
+      this.commandManager.run('模型显示精度', () => {
+        for (const id of ids) {
+          const obj = this.doc.get(id);
+          if (!obj?.model) continue;
+          if (normalized === undefined) delete obj.model.simplifyRatio;
+          else obj.model.simplifyRatio = normalized;
+        }
+      });
+      for (const id of ids) {
+        this.resetModelInstance(id);
+        this.refreshAll(false);
+      }
+    }
+    this.refreshAll();
+    this.setStatus(
+      normalized === undefined
+        ? '模型源精度：原始'
+        : `模型源精度：简化 ${Math.round(normalized * 100)}%`,
+    );
+  }
+
+  /** 删除运行时模型源；被引用的实例会一并删除（可撤销） */
+  async removeModelSource(sourceId: string): Promise<void> {
+    const instances = this.doc
+      .all()
+      .filter((o) => o.type === 'model' && o.model?.sourceId === sourceId);
+    if (instances.length) {
+      this.commandManager.run('删除模型源', () => {
+        for (const obj of instances) this.doc.remove(obj.id);
+      });
+    }
+    const removed = await this.modelLibrary.removeSource(sourceId);
+    if (!removed) {
+      this.setStatus('内置模型源不可删除');
+      return;
+    }
+    this.selection = [];
+    this.refreshAll();
+    this.setStatus(
+      `已删除模型源${instances.length ? `及 ${instances.length} 个实例（可撤销对象删除）` : ''}`,
+    );
+  }
+
   async importModelFile(file: File, unitScale: number | 'auto'): Promise<void> {
     this.setStatus(`正在解析模型 ${file.name}…`);
     this.emit();
     try {
+      const beforeCount = this.modelLibrary.getSources().length;
       const def = await this.modelLibrary.registerFile(file, unitScale);
+      const reused = this.modelLibrary.getSources().length === beforeCount;
       this.emit();
       const id = await this.importModel(def.id);
       if (!id) return;
@@ -727,6 +833,12 @@ export class CADApp {
           unitScale: def.unitScale,
           loading: state?.loading ?? false,
           error: state?.error ?? null,
+          runtime: def.runtime === true,
+          instanceCount: this.doc
+            .all()
+            .filter((o) => o.type === 'model' && o.model?.sourceId === def.id).length,
+          defaultSimplify: def.defaultSimplify,
+          sourceSize: this.modelLibrary.getSourceSize(def),
         };
       }),
       sketchShape: this.sketchShape,
@@ -799,16 +911,32 @@ export class CADApp {
 
   newDocument(): void {
     this.doc.load(emptyData());
+    this.doc.data.modelSeedDone = true;
+    this.resetTransientState();
+    this.commandManager.clear();
+    this.refreshAll();
+    this.setStatus('已新建空文档');
+  }
+
+  /** 载入演示场景（测试与演示用）：3 个基本体 + 自动导入 NXTR */
+  loadDemoScene(): void {
+    this.doc.load(emptyData());
     this.seedDemo();
+    this.doc.data.modelSeedDone = true;
+    this.resetTransientState();
+    this.commandManager.clear();
+    this.refreshAll();
+    this.setStatus('已载入示例场景');
+    void this.ensureDefaultModel();
+  }
+
+  private resetTransientState(): void {
     this.clearMeasure();
     this.clearSketch();
     this.clearFaceAlign();
     this.closeContextMenu();
     this.selection = [];
     this.editContext = null;
-    this.commandManager.clear();
-    this.refreshAll();
-    this.setStatus('已新建场景');
   }
 
   /** 清空画布：移除所有对象与约束，并阻止自动重新导入示例模型 */

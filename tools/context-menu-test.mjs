@@ -4,14 +4,14 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(700);
 const results = {};
 
 const center = await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   app.select([]);
   const box = app.doc.all().find(o=>o.name==='Box001');
   const cam = app.sceneManager.camera; cam.updateMatrixWorld();

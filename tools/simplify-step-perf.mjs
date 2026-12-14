@@ -4,7 +4,7 @@ const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const errors=[]; page.on('pageerror', e=>errors.push(e.message));
 page.on('console', m=>{ if(m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForSelector('.model-import-row input[type=file]', { state:'attached', timeout:30000 });
 const t0=Date.now();
 await page.locator('.model-import-row input[type=file]').setInputFiles(path.resolve('node_modules/occt-import-js/test/testfiles/cax-if/as1-oc-214.stp'));

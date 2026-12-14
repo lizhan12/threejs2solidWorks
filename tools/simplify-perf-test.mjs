@@ -2,7 +2,7 @@ import { chromium } from 'playwright-core';
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const errors=[]; page.on('pageerror', e=>errors.push(e.message));
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForFunction(() => { const a=window.__cad; const m=a.doc.all().find(o=>o.type==='model'); const n=m?a.objectRenderer.nodeFor(m.id):null; return !!m&&!!n&&n.children.length>0; }, null, {timeout:30000});
 const timings = await page.evaluate(async () => {

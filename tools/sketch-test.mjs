@@ -4,7 +4,7 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(700);
 const results = {};
@@ -17,7 +17,7 @@ const screenOf = async (x,y,z) => page.evaluate(({x,y,z}) => {
   return { x: rect.left+(p.x*.5+.5)*rect.width, y: rect.top+(-p.y*.5+.5)*rect.height };
 }, {x,y,z});
 
-await page.evaluate(() => { const app=window.__cad; app.newDocument(); app.setSketchHeight(60); app.setSketchShape('rect'); });
+await page.evaluate(() => { const app=window.__cad; app.loadDemoScene(); app.setSketchHeight(60); app.setSketchShape('rect'); });
 await page.waitForTimeout(300);
 const p1 = await screenOf(0,0,0), p2 = await screenOf(200,0,100);
 await page.mouse.click(p1.x, p1.y);

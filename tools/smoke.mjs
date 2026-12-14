@@ -13,7 +13,7 @@ page.on('console', (msg) => {
 });
 page.on('pageerror', (err) => errors.push(`PAGEERROR ${err.message}`));
 
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(1200);
 await page.screenshot({ path: 'tools/shot-initial.png' });

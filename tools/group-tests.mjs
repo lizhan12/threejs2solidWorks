@@ -4,7 +4,7 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 page.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text()); });
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(600);
 const ev = (fn, arg) => page.evaluate(fn, arg);
@@ -13,7 +13,7 @@ const results = {};
 // ---------- 嵌套组合 ----------
 results.nested = await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const boxes = [];
   for (let i = 0; i < 4; i++) {
     const b = app.doc.createSolid('box', { width: 60, height: 40, depth: 40 }, [i * 150, 20, 0]);
@@ -56,7 +56,7 @@ results.ungroupNested = await ev(() => {
 // ---------- 组合整体旋转 ----------
 results.rotateGroup = await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const ids = app.doc.all().slice(0, 2).map(o => o.id);
   app.select(ids);
   app.groupSelection();
@@ -74,7 +74,7 @@ results.rotateGroup = await ev(() => {
 async function dragResize(name, faceOffset, dragWorld) {
   await ev((name) => {
     const app = window.__cad;
-    app.newDocument();
+    app.loadDemoScene();
     const o = app.doc.all().find(x => x.name === name);
     app.select([o.id]);
     app.setTool('resize');
@@ -113,7 +113,7 @@ await page.screenshot({ path: 'tools/shot-sphere-resized.png' });
 // ---------- 隐藏对象不可点选 ----------
 results.hidden = await ev(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all().find(o => o.name === 'Box001');
   app.toggleVisibility(box.id);
   return { visible: box.properties.visible, id: box.id };

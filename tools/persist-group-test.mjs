@@ -2,12 +2,12 @@ import { chromium } from 'playwright-core';
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
 const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 page.on('pageerror', e => console.log('PAGEERROR', e.message));
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:5173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__cad);
 await page.waitForTimeout(500);
 const before = await page.evaluate(() => {
   const app = window.__cad;
-  app.newDocument();
+  app.loadDemoScene();
   const box = app.doc.all().find(o => o.name === 'Box001');
   app.setGeometryParam(box.id, 'width', 130);
   app.setTool('translate');

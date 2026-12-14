@@ -8,7 +8,7 @@ page.on('console', m => { if (m.type()==='error' && !m.text().includes('404')) e
 page.on('response', (r) => {
   if (r.url().includes('.glb')) glb.push({ status: r.status(), url: r.url() });
 });
-await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
+await page.goto('http://127.0.0.1:4173/?demo=1', { waitUntil: 'networkidle' });
 await page.waitForSelector('.tree-row', { timeout: 30000 });
 await page.waitForSelector('.model-library', { timeout: 30000 });
 await page.waitForTimeout(2500);
